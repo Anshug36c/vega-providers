@@ -178,6 +178,16 @@ function fbHeightFromUrl(url: string): number | undefined {
   return isNaN(n) ? undefined : n;
 }
 
+function fbTypeFromHint(url: string, hint: any): string {
+  const k = String(hint || "").toLowerCase();
+  if (k.indexOf("mpd") !== -1 || k.indexOf("dash") !== -1) return "mpd";
+  if (k.indexOf("mkv") !== -1 || k.indexOf("matroska") !== -1) return "mkv";
+  if (k.indexOf("webm") !== -1) return "webm";
+  if (k.indexOf("mp4") !== -1 || k.indexOf("mov") !== -1) return "mp4";
+  if (k.indexOf("hls") !== -1 || k.indexOf("m3u8") !== -1) return "m3u8";
+  return streamKind(url);
+}
+
 async function fbProbeOk(providerContext: ProviderContext, s: Stream): Promise<boolean> {
   try {
     if (String(s.link).indexOf("data:") === 0) {
@@ -189,7 +199,7 @@ async function fbProbeOk(providerContext: ProviderContext, s: Stream): Promise<b
     }
     const res = await providerContext.axios.get(s.link, {
       headers: { ...(s.headers || {}), Range: "bytes=0-1023" },
-      responseType: "arraybuffer",
+      responseType: "text",
       timeout: 6000,
       validateStatus: () => true,
       maxRedirects: 5,
@@ -201,32 +211,26 @@ async function fbProbeOk(providerContext: ProviderContext, s: Stream): Promise<b
     // declared type when the URL-based guess was wrong (signed HLS
     // URLs without ".m3u8", extensionless MKVs, ...). A mislabeled
     // type makes the app player fail with "unable to read video
-    // container" even though the URL itself is fine.
-    const data: any = res.data;
-    if (typeof data === "string") {
-      const body = data;
-      const trimmed = body.replace(/^\s+/, "");
-      if (/^<!doctype|^\s*<html/i.test(body)) return false;
-      if (trimmed.indexOf("#EXTM3U") === 0) { s.type = "m3u8"; return true; }
-      if (body.indexOf("<MPD") !== -1) { s.type = "mpd"; return true; }
-      if (body.slice(4, 8) === "ftyp") { s.type = "mp4"; return true; }
-      if (s.type === "m3u8") return false;
+    // container" even though the URL itself is fine. (Text response
+    // on purpose: the ASCII signatures below survive UTF-8 decoding,
+    // and text is the only response shape guaranteed identical in
+    // every provider runtime.)
+    const body = typeof res.data === "string" ? res.data : "";
+    const ct = String((res.headers && res.headers["content-type"]) || "").toLowerCase();
+    const trimmed = body.replace(/^\s+/, "");
+    if (/^<!doctype|^\s*<html/i.test(body)) return false; // HTML error page
+    if (trimmed.indexOf("#EXTM3U") === 0) { s.type = "m3u8"; return true; }
+    if (body.indexOf("<MPD") !== -1) { s.type = "mpd"; return true; }
+    if (body.slice(4, 8) === "ftyp") { s.type = "mp4"; return true; }
+    if (body.charCodeAt(0) === 0x1a && body.charCodeAt(1) === 0x45) {
+      s.type = ct.indexOf("webm") !== -1 ? "webm" : "mkv";
       return true;
     }
-    const bytes: any =
-      data && data.byteLength !== undefined ? new Uint8Array(data) : null;
-    if (bytes && bytes.length >= 4) {
-      let head = "";
-      const n = Math.min(bytes.length, 1024);
-      for (let i = 0; i < n; i++) head += String.fromCharCode(bytes[i]);
-      const trimmed = head.replace(/^\s+/, "");
-      if (/^<!doctype|^\s*<html/i.test(head)) return false; // HTML error page
-      if (trimmed.indexOf("#EXTM3U") === 0) { s.type = "m3u8"; return true; }
-      if (head.indexOf("<MPD") !== -1) { s.type = "mpd"; return true; }
-      if (bytes.length > 8 && head.slice(4, 8) === "ftyp") { s.type = "mp4"; return true; }
-      if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) { s.type = "mkv"; return true; }
-      if (s.type === "m3u8") return false; // declared HLS but bytes are not a playlist
-    }
+    if (ct.indexOf("mpegurl") !== -1) { s.type = "m3u8"; return true; }
+    if (ct.indexOf("dash+xml") !== -1) { s.type = "mpd"; return true; }
+    if (ct.indexOf("x-matroska") !== -1) { s.type = "mkv"; return true; }
+    if (ct.indexOf("video/mp4") !== -1) { s.type = "mp4"; return true; }
+    if (s.type === "m3u8") return false; // declared HLS but bytes are not a playlist
     return true;
   } catch (e) {
     return true; // network/timeout: unknown, keep the stream
@@ -305,7 +309,7 @@ async function resolveCynevaFallback(
     const stream: Stream = {
       server: String(src.serverName || src.providerLabel || src.providerId || "Cyneva"),
       link: url,
-      type: streamKind(url),
+      type: fbTypeFromHint(url, src.kind),
       quality: bucketForHeight(h),
       headers,
     };
@@ -441,7 +445,7 @@ async function resolveNfFallback(
         laneLabel[lane] ||
         "NFlixTV",
       link: url,
-      type: streamKind(url),
+      type: fbTypeFromHint(url, s.kind || s.type),
       quality: bucketForHeight(h),
       headers: hdrs,
     };
