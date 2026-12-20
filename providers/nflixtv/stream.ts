@@ -1,5 +1,6 @@
 import { ProviderContext, Stream } from "../types";
 import {
+  PLAY_HEADER_VARIANTS,
   PLAY_LANES,
   bucketForHeight,
   fetchLane,
@@ -94,13 +95,19 @@ async function resolveStreams(
   withSubtitles?: boolean,
 ): Promise<Stream[]> {
   // Fetch every verified lane in parallel; lanes fail independently.
-  const laneResults = await Promise.all(
-    PLAY_LANES.map(({ lane, label }) =>
-      fetchLane(providerContext, lane, parsed, signal)
-        .then((sources) => ({ label, sources }))
-        .catch(() => ({ label, sources: [] as any[] })),
-    ),
-  );
+  // If a whole round comes back empty (e.g. the app HTTP stack mangled a
+  // header the fleet front insists on), retry with the next header shape.
+  let laneResults: Array<{ label: string; sources: any[] }> = [];
+  for (const variant of PLAY_HEADER_VARIANTS) {
+    laneResults = await Promise.all(
+      PLAY_LANES.map(({ lane, label }) =>
+        fetchLane(providerContext, lane, parsed, signal, variant)
+          .then((sources) => ({ label, sources }))
+          .catch(() => ({ label, sources: [] as any[] })),
+      ),
+    );
+    if (laneResults.some((r) => r.sources.length)) break;
+  }
 
   const streams: Stream[] = [];
   const seen = new Set<string>();

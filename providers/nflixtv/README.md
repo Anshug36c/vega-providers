@@ -34,12 +34,24 @@ Lanes used (return direct, guest-playable URLs):
 
 - **elite** — direct MP4 files (signed shegu.net URLs, often 4K).
 - **vseeboxv6** — direct HLS playlists (herewego24.com, 1080p/720p/480p).
+- **tiktok-cdn** — direct MKV files (R2 URLs, 720p).
+- **antova** — animation-only HLS playlists (herewego24.com anime_dub);
+  errors fast with "not animation" for everything else.
 
 Lanes deliberately skipped: `nflix` (gcdn.jsdzf.ltd) and `mint`
 (hakunaymatata.com) return signed URLs that reject direct non-browser
-fetches with 403/429, and the site HLS-proxy register endpoint 404s
-keyless. `ultra`, `bfs`, `watchedcx` error server-side; `delta` returned
-empty search for tested titles.
+fetches with 403/429 under every header shape tried, and the site
+HLS-proxy register endpoint 404s keyless. `ultra` returns
+`data:`-URI HLS playlists (absolute segment URLs on `.space` hosts),
+which app players cannot be relied on to load. `bfs`, `budget`,
+`watchedcx`, `lumora` error server-side; `delta` returned empty search
+for tested titles.
+
+Header shapes: lease/lane calls are retried in rounds (`std` → `bare`
+→ `common`, see `playHeaders` in nf.ts) because some app HTTP stacks
+drop or reject headers the fleet front checks. No `Sec-Fetch-*`
+headers are sent (forbidden-header names in several fetch/XHR
+implementations, and unnecessary — lanes accept plain UA+Referer).
 
 ## Subtitles
 

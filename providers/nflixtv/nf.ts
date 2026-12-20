@@ -17,9 +17,11 @@
 //   Lanes that return direct playable URLs for guests (verified):
 //     elite       -> direct MP4 files (shegu.net signed URLs)
 //     vseaboxv6   -> direct HLS playlists (herewego24.com, per-quality variants)
+//     tiktok-cdn  -> direct MKV files (R2 URLs)
+//     antova      -> animation-only HLS playlists (herewego24.com anime_dub)
 //   (nflix/gcdn and mint/hakunaymatata CDNs reject direct fetches with
-//    403/429 from non-browser clients, and the site HLS-proxy register
-//    endpoint is not reachable keyless — those lanes are skipped.)
+//    403/429 under every header shape tried; ultra returns data:-URI
+//    playlists app players cannot be relied on to load — all skipped.)
 //   Subtitles — keyless VTT lists:
 //     GET https://sub.vdrk.site/v1/movie/<tmdbId>
 //     GET https://sub.vdrk.site/v1/tv/<tmdbId>/<season>/<episode>
@@ -45,15 +47,36 @@ export function siteHeaders(providerContext: ProviderContext): Record<string, st
   };
 }
 
-export function playHeaders(providerContext: ProviderContext): Record<string, string> {
+export type PlayHeaderVariant = "std" | "bare" | "common";
+
+/**
+ * Header shapes for lease/lane calls. The desktop-browser shape ("std")
+ * works from plain axios, but some app HTTP stacks drop or reject exotic
+ * headers (Sec-Fetch-*, Referer) — stream.ts retries with the other shapes
+ * if a round comes back empty. Deliberately no Sec-Fetch-* headers here:
+ * they are unnecessary (lanes accept plain UA+Referer requests) and are
+ * forbidden-header names in several fetch/XHR implementations.
+ */
+export function playHeaders(
+  providerContext: ProviderContext,
+  variant: PlayHeaderVariant = "std",
+): Record<string, string> {
+  if (variant === "bare") {
+    return { "User-Agent": BROWSER_UA, Accept: "application/json" };
+  }
+  if (variant === "common") {
+    // App-provided fingerprint untouched apart from the shell Referer.
+    return {
+      ...(providerContext.commonHeaders || {}),
+      Referer: `${BASE}/rift-player/player-shell.html`,
+      Accept: "application/json",
+    };
+  }
   return {
     ...(providerContext.commonHeaders || {}),
     "User-Agent": BROWSER_UA,
     Referer: `${BASE}/rift-player/player-shell.html`,
     Accept: "application/json",
-    "Sec-Fetch-Dest": "empty",
-    "Sec-Fetch-Mode": "cors",
-    "Sec-Fetch-Site": "same-origin",
   };
 }
 
@@ -74,7 +97,7 @@ async function getTimeoutMs(providerContext: ProviderContext): Promise<number> {
   } catch (e) {
     // fall through
   }
-  return 20000;
+  return 30000;
 }
 
 function buildUrl(base: string, params: Array<[string, string]>): string {
@@ -233,15 +256,19 @@ export async function getLease(
   tid: string,
   signal?: AbortSignal,
   forceRenew?: boolean,
+  variant: PlayHeaderVariant = "std",
 ): Promise<string> {
-  const cached = leaseCache.get(tid);
+  // Keyed by header variant too: if the fleet binds a lease to the shape
+  // of the minting request, each retry round needs its own token.
+  const cacheKey = `${variant}:${tid}`;
+  const cached = leaseCache.get(cacheKey);
   if (!forceRenew && cached && cached.expMs - Date.now() > 60000) {
     return cached.token;
   }
   const j = await fetchJsonUrl(
     providerContext,
     buildUrl(`${BASE}/api/play-lease`, [["id", tid]]),
-    playHeaders(providerContext),
+    playHeaders(providerContext, variant),
     signal,
   );
   const token = String((j && j.token) || "");
@@ -251,7 +278,7 @@ export async function getLease(
     const first = parseInt(token.split(".")[0], 10);
     expMs = isNaN(first) ? Date.now() + 5 * 60 * 1000 : first * 1000;
   }
-  leaseCache.set(tid, { token, expMs });
+  leaseCache.set(cacheKey, { token, expMs });
   return token;
 }
 
@@ -269,6 +296,7 @@ export async function fetchLane(
   lane: string,
   parsed: NfParsedLink,
   signal?: AbortSignal,
+  variant: PlayHeaderVariant = "std",
 ): Promise<any[]> {
   const params: Array<[string, string]> = [
     ["id", parsed.id],
@@ -285,9 +313,9 @@ export async function fetchLane(
   const url = buildUrl(`${BASE}/api/${lane}-direct/api/v1/play`, params);
 
   const attempt = async (forceRenew: boolean): Promise<any> => {
-    const token = await getLease(providerContext, parsed.id, signal, forceRenew);
+    const token = await getLease(providerContext, parsed.id, signal, forceRenew, variant);
     const headers = {
-      ...playHeaders(providerContext),
+      ...playHeaders(providerContext, variant),
       "X-Nflix-Play": "1",
       "X-Nflix-Lease": token,
     };
@@ -326,7 +354,12 @@ export async function fetchLane(
 export const PLAY_LANES: Array<{ lane: string; label: string }> = [
   { lane: "elite", label: "Elite" },
   { lane: "vseeboxv6", label: "VseeBoxV6" },
+  { lane: "tiktok-cdn", label: "TikTok CDN" },
+  { lane: "antova", label: "Animie" },
 ];
+
+/** Header-shape retry order for lease/lane rounds (see playHeaders). */
+export const PLAY_HEADER_VARIANTS: PlayHeaderVariant[] = ["std", "bare", "common"];
 
 // ---------------------------------------------------------------------------
 // Subtitles (sub.vdrk.site)

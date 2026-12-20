@@ -50,7 +50,7 @@ export const getSettingsSchema = async function ({
       type: "number",
       label: "Request Timeout (seconds)",
       description: "Maximum time to wait for nflixtv.cc API responses",
-      defaultValue: 20,
+      defaultValue: 30,
       min: 5,
       max: 60,
     },
