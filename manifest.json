@@ -25,5 +25,14 @@
     "type": "global",
     "hasSettings": true,
     "disabled": false
+  },
+  {
+    "display_name": "AniCine",
+    "value": "anicine",
+    "version": "1.0",
+    "icon": "https://anicine.live/favicon.ico",
+    "type": "global",
+    "hasSettings": true,
+    "disabled": false
   }
 ]
