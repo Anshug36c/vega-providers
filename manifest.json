@@ -34,5 +34,14 @@
     "type": "global",
     "hasSettings": true,
     "disabled": false
+  },
+  {
+    "display_name": "Racz",
+    "value": "racz",
+    "version": "1.0",
+    "icon": "https://www.racz.to/favicon.ico",
+    "type": "global",
+    "hasSettings": true,
+    "disabled": false
   }
 ]
