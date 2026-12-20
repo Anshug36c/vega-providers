@@ -1,6 +1,8 @@
 import { ProviderContext, Stream, TextTracks } from "../types";
 import {
   bucketForHeight,
+  fetchCerezaStreams,
+  fetchVidnestStreams,
   fetchVidrockEntries,
   fetchVidrockSubtitles,
   languageName,
@@ -184,6 +186,68 @@ async function resolveVidrockStreams(
   return streams;
 }
 
+// Vidnest/Cereza fallback used only when Vidrock yields no streams.
+async function resolveFallbackStreams(
+  providerContext: ProviderContext,
+  parsed: ReturnType<typeof parseBxLink>,
+  signal?: AbortSignal,
+  withSubtitles?: boolean,
+): Promise<Stream[]> {
+  const kind = parsed.kind as "movie" | "tv";
+  const id = parsed.id;
+  const season = kind === "tv" ? parsed.season && parsed.season > 0 ? parsed.season : 1 : 1;
+  const episode = kind === "tv" ? parsed.episode && parsed.episode > 0 ? parsed.episode : 1 : 1;
+
+  const result =
+    (await fetchVidnestStreams(providerContext, kind, id, season, episode, signal).catch(
+      () => null,
+    )) ||
+    (await fetchCerezaStreams(providerContext, kind, id, season, episode, signal).catch(
+      () => null,
+    ));
+  if (!result || !result.sources.length) return [];
+
+  const headers = {
+    "User-Agent":
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+    Origin: "https://basementx.pro",
+    Referer: "https://basementx.pro/",
+  };
+
+  let subs: TextTracks = [];
+  if (withSubtitles !== false && result.subtitles.length) {
+    subs = result.subtitles.map((t) => {
+      const name = languageName(t.label) || t.label || "Unknown";
+      const cleanUrl = t.file.split(/[?#]/)[0].toLowerCase();
+      return {
+        title: name,
+        language: name,
+        type: cleanUrl.slice(-4) === ".vtt" ? "text/vtt" : "application/x-subrip",
+        uri: t.file,
+      };
+    });
+  }
+
+  const streams: Stream[] = [];
+  const seen = new Set<string>();
+  for (const src of result.sources) {
+    const url = src.url;
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    const h = qualityHeight(src.quality || "") || heightFromUrl(url);
+    const stream: Stream = {
+      server: result.server,
+      link: url,
+      type: streamKind(url),
+      quality: h ? bucketForHeight(h) : undefined,
+      headers,
+    };
+    if (subs.length) stream.subtitles = subs;
+    streams.push(stream);
+  }
+  return streams;
+}
+
 export const getStream = async function ({
   link,
   type,
@@ -204,6 +268,18 @@ export const getStream = async function ({
   if (!parsed.kind || !parsed.id) return [];
 
   const streams = await resolveVidrockStreams(providerContext, parsed, signal, settings.autoSubtitles);
-  if (!streams.length) return [];
-  return applySettings(streams, settings);
+  if (streams.length) return applySettings(streams, settings);
+
+  // Vidrock returned nothing (its CDN may be unreachable on this network):
+  // fall back to the site's other resolvers — Vidnest, then Cereza.
+  try {
+    const fallback = await resolveFallbackStreams(
+      providerContext,
+      parsed,
+      signal,
+      settings.autoSubtitles,
+    );
+    if (fallback.length) return applySettings(fallback, settings);
+  } catch (e) {}
+  return [];
 };

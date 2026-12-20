@@ -103,6 +103,46 @@ function capCity(slug: string): string {
 // Movies / TV: encrypted city sources (via the site's "Astra" vidy.st server)
 // ---------------------------------------------------------------------------
 
+// Fallback detail source (1Flow TMDB proxy) for when kinora.lol is
+// unreachable; normalized to the kinora detail shape consumed above.
+async function fetchAltDetail(
+  providerContext: ProviderContext,
+  kind: string,
+  id: string,
+  signal?: AbortSignal,
+): Promise<any | null> {
+  try {
+    const { axios } = providerContext;
+    const res = await axios.get(`https://db.1flow.st/${kind}/${id}`, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+        Referer: "https://www.1flow.st/",
+      },
+      params: { append_to_response: "external_ids" },
+      signal,
+      timeout: 15000,
+    });
+    const j = res.data || {};
+    const title = String(j.title || j.name || j.original_title || j.original_name || "");
+    if (!title) return null;
+    const dateStr = String(j.release_date || j.first_air_date || "");
+    const seasons = Array.isArray(j.seasons)
+      ? j.seasons
+          .filter((s: any) => s && Number(s.season_number) > 0)
+          .map((s: any) => ({ number: Number(s.season_number) || 0 }))
+      : [];
+    return {
+      title,
+      year: /^\d{4}/.test(dateStr) ? dateStr.slice(0, 4) : "",
+      imdb_id: String(j.imdb_id || (j.external_ids && j.external_ids.imdb_id) || ""),
+      seasons,
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
 async function resolveCityStreams(
   providerContext: ProviderContext,
   parsed: ReturnType<typeof parseKnLink>,
@@ -118,7 +158,8 @@ async function resolveCityStreams(
   try {
     detail = await fetchDetail(providerContext, kind, id, signal);
   } catch (e) {
-    return [];
+    detail = await fetchAltDetail(providerContext, kind, id, signal);
+    if (!detail) return [];
   }
 
   const title = String(detail.title || detail.name || detail.original_title || detail.original_name || "");
@@ -161,12 +202,22 @@ async function resolveCityStreams(
   }
 
   const headers = streamHeaders();
+  const allStreams: Stream[] = [];
+  const seen = new Set<string>();
+  const cdnKeys = new Set<string>();
+  let pairsWithSources = 0;
+  let pairsTried = 0;
   for (const pair of pairs) {
+    // Collect from several city pairs/CDNs (not just the first): if one
+    // CDN (e.g. goldenkite.top) is unreachable, others (warmsquare.top,
+    // limtx454mso.com, majorplay.net) remain playable in-app.
+    if (pairsTried >= 6) break;
+    if (pairsWithSources >= 2 && cdnKeys.size >= 2) break;
+    pairsTried++;
     const results = await Promise.all(
       pair.map((slug) => fetchCitySources(providerContext, slug, params, String(id), signal)),
     );
-    const streams: Stream[] = [];
-    const seen = new Set<string>();
+    let addedThisPair = 0;
     for (let i = 0; i < pair.length; i++) {
       const data = results[i];
       if (!data || !data.sources || !data.sources.length) continue;
@@ -189,12 +240,17 @@ async function resolveCityStreams(
           headers,
         };
         if (subs.length) stream.subtitles = subs;
-        streams.push(stream);
+        allStreams.push(stream);
+        addedThisPair++;
+        try {
+          const host = new URL(url).host;
+          cdnKeys.add(host.split(".").slice(-2).join("."));
+        } catch (e) {}
       }
     }
-    if (streams.length) return streams;
+    if (addedThisPair > 0) pairsWithSources++;
   }
-  return [];
+  return allStreams;
 }
 
 export const getStream = async function ({

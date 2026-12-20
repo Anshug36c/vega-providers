@@ -497,10 +497,9 @@ export async function fetchCitySources(
         thumbnail: parsed.thumbnail ? String(parsed.thumbnail) : undefined,
       };
     } catch (e: any) {
-      const status = e && e.response ? e.response.status : 0;
-      // 401 -> stale seed: loop once more with a fresh seed.
-      if (status === 401 && attempt === 0) continue;
-      if (attempt === 0 && e && String(e.message || "").indexOf("decrypt failed") !== -1) continue;
+      // Any failure (stale seed/401, decrypt mismatch, transient network
+      // error): retry once with a fresh seed before giving up on this city.
+      if (attempt === 0) continue;
       return null;
     }
   }

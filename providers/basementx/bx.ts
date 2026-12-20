@@ -433,18 +433,13 @@ function xor16(a: number[], b: number[]): number[] {
   return o;
 }
 
-/**
- * Decrypts a vidrock source URL: base64url(iv(12) || ct || tag(16)),
- * AES-256-GCM with the static player key. Throws on tag mismatch.
- */
-export function decryptVidrockUrl(encB64url: string): string {
-  const raw = b64urlToBytes(encB64url);
-  if (raw.length < 28) throw new Error("vidrock: ciphertext too short");
+function aesGcmDecrypt(raw: number[], keyBytes: number[]): number[] {
+  if (raw.length < 28) throw new Error("gcm: ciphertext too short");
   const iv = raw.slice(0, 12);
   const tag = raw.slice(raw.length - 16);
   const ct = raw.slice(12, raw.length - 16);
 
-  const w = aes256ExpandKey(hexToBytes(VIDROCK_KEY_HEX));
+  const w = aes256ExpandKey(keyBytes);
   const H = aesEncryptBlock(new Array(16).fill(0), w);
 
   // Tag check: S = GHASH_H(ct padded || [0]_64 || [len(ct)*8]_64), T = S xor E(K,J0)
@@ -464,7 +459,7 @@ export function decryptVidrockUrl(encB64url: string): string {
   const j0 = iv.concat([0, 0, 0, 1]);
   const ej0 = aesEncryptBlock(j0, w);
   for (let i = 0; i < 16; i++) {
-    if ((y[i] ^ ej0[i]) !== tag[i]) throw new Error("vidrock: GCM tag mismatch");
+    if ((y[i] ^ ej0[i]) !== tag[i]) throw new Error("gcm: tag mismatch");
   }
 
   // CTR decryption starting at inc32(J0).
@@ -480,7 +475,15 @@ export function decryptVidrockUrl(encB64url: string): string {
     const n = Math.min(16, ct.length - off);
     for (let i = 0; i < n; i++) plain[off + i] = ct[off + i] ^ ks[i];
   }
-  return utf8Decode(plain);
+  return plain;
+}
+
+/**
+ * Decrypts a vidrock source URL: base64url(iv(12) || ct || tag(16)),
+ * AES-256-GCM with the static player key. Throws on tag mismatch.
+ */
+export function decryptVidrockUrl(encB64url: string): string {
+  return utf8Decode(aesGcmDecrypt(b64urlToBytes(encB64url), hexToBytes(VIDROCK_KEY_HEX)));
 }
 
 export interface VidrockEntry {
@@ -625,4 +628,270 @@ const LANG_NAMES: Record<string, string> = {
 export function languageName(code: string): string {
   const c = String(code || "").toLowerCase();
   return LANG_NAMES[c] || (code ? String(code) : "Unknown");
+}
+
+
+// ---------------------------------------------------------------------------
+// Fallback resolvers (used only when Vidrock yields no streams)
+// ---------------------------------------------------------------------------
+
+const VIDNEST_KEY_B64 =
+  "A7kP9mQeXU2BWcD4fRZV+Sg8yN0/M5tLbC1HJQwYe6pOKFaE3vTnPZsRuYdVmLq2";
+const VIDNEST_INSTANCES = ["hollymoviehd", "allmovies"];
+const VIDNEST_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+/** Decrypts vidnest `data`: base64(iv(12) || ct || tag(16)), AES-256-GCM. */
+export function decryptVidnestData(b64: string): string {
+  const raw = b64urlToBytes(b64);
+  const key = b64urlToBytes(VIDNEST_KEY_B64).slice(0, 32);
+  return utf8Decode(aesGcmDecrypt(raw, key));
+}
+
+export interface FallbackSource {
+  url: string;
+  quality?: string;
+  type?: string;
+}
+
+export interface FallbackSubtitle {
+  label: string;
+  file: string;
+}
+
+export interface FallbackResult {
+  server: string;
+  sources: FallbackSource[];
+  subtitles: FallbackSubtitle[];
+}
+
+function toFallbackSubs(list: any): FallbackSubtitle[] {
+  const out: FallbackSubtitle[] = [];
+  if (!Array.isArray(list)) return out;
+  for (const s of list) {
+    if (!s || typeof s !== "object") continue;
+    const file = String(s.url || s.file || s.src || "");
+    if (!file) continue;
+    out.push({
+      label: String(s.language || s.lang || s.label || s.name || "Unknown"),
+      file,
+    });
+  }
+  return out;
+}
+
+function toFallbackSources(list: any): FallbackSource[] {
+  const out: FallbackSource[] = [];
+  if (!Array.isArray(list)) return out;
+  for (const s of list) {
+    if (!s || typeof s !== "object") continue;
+    const url = String(s.url || s.playlist || s.file || "");
+    if (!url) continue;
+    out.push({
+      url,
+      quality: s.quality ? String(s.quality) : undefined,
+      type: s.type ? String(s.type) : undefined,
+    });
+  }
+  return out;
+}
+
+/** Vidnest encrypted-sources API (same backend the site's scraper uses). */
+export async function fetchVidnestStreams(
+  providerContext: ProviderContext,
+  kind: "movie" | "tv",
+  id: string,
+  season: number,
+  episode: number,
+  signal?: AbortSignal,
+): Promise<FallbackResult | null> {
+  const { axios } = providerContext;
+  const timeout = await getTimeoutMs(providerContext);
+  for (const inst of VIDNEST_INSTANCES) {
+    try {
+      const path =
+        kind === "movie"
+          ? `/${inst}/movie/${id}`
+          : `/${inst}/tv/${id}/${season}/${episode}`;
+      const res = await axios.get(`https://second.vidnest.fun${path}`, {
+        headers: { "User-Agent": VIDNEST_UA },
+        signal,
+        timeout,
+      });
+      const data = (res.data || {}).data;
+      if (!data) continue;
+      const parsed = JSON.parse(decryptVidnestData(String(data)));
+      const sources = toFallbackSources(parsed.sources || parsed.streams);
+      if (!sources.length) continue;
+      return {
+        server: `Vidnest ${inst}`,
+        sources,
+        subtitles: toFallbackSubs(parsed.subtitles || parsed.captions),
+      };
+    } catch (e) {
+      // try next instance
+    }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Pure-JS SHA-256 / HMAC-SHA256 (the app sandbox has no crypto.subtle)
+// ---------------------------------------------------------------------------
+
+const SHA256_K = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+function utf8Encode(s: string): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < s.length; i++) {
+    let cp = s.charCodeAt(i);
+    if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < s.length) {
+      const lo = s.charCodeAt(i + 1);
+      if (lo >= 0xdc00 && lo <= 0xdfff) {
+        cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+        i++;
+      }
+    }
+    if (cp < 0x80) {
+      out.push(cp);
+    } else if (cp < 0x800) {
+      out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    } else if (cp < 0x10000) {
+      out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    } else {
+      out.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f),
+      );
+    }
+  }
+  return out;
+}
+
+function sha256Bytes(data: number[]): number[] {
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+  const bitLenLo = (data.length << 3) >>> 0;
+  const bitLenHi = Math.floor(data.length / 0x20000000) >>> 0;
+  const padded = data.slice();
+  padded.push(0x80);
+  while (padded.length % 64 !== 56) padded.push(0);
+  padded.push(
+    (bitLenHi >>> 24) & 255, (bitLenHi >>> 16) & 255, (bitLenHi >>> 8) & 255, bitLenHi & 255,
+    (bitLenLo >>> 24) & 255, (bitLenLo >>> 16) & 255, (bitLenLo >>> 8) & 255, bitLenLo & 255,
+  );
+  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+  const w = new Array(64);
+  for (let off = 0; off < padded.length; off += 64) {
+    for (let i = 0; i < 16; i++) {
+      w[i] =
+        (padded[off + i * 4] << 24) |
+        (padded[off + i * 4 + 1] << 16) |
+        (padded[off + i * 4 + 2] << 8) |
+        padded[off + i * 4 + 3];
+    }
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + SHA256_K[i] + w[i]) | 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) | 0;
+      h = g; g = f; f = e; e = (d + t1) | 0;
+      d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0;
+    h4 = (h4 + e) | 0; h5 = (h5 + f) | 0; h6 = (h6 + g) | 0; h7 = (h7 + h) | 0;
+  }
+  const out: number[] = [];
+  for (const h of [h0, h1, h2, h3, h4, h5, h6, h7]) {
+    out.push((h >>> 24) & 255, (h >>> 16) & 255, (h >>> 8) & 255, h & 255);
+  }
+  return out;
+}
+
+function hmacSha256Hex(key: number[], msg: number[]): string {
+  let k = key.slice();
+  if (k.length > 64) k = sha256Bytes(k);
+  while (k.length < 64) k.push(0);
+  const ipad = k.map((b) => b ^ 0x36);
+  const opad = k.map((b) => b ^ 0x5c);
+  const inner = sha256Bytes(ipad.concat(msg));
+  const mac = sha256Bytes(opad.concat(inner));
+  return mac.map((b) => ("0" + b.toString(16)).slice(-2)).join("");
+}
+
+// ---------------------------------------------------------------------------
+// Cereza signed API (the site's own backend route)
+// ---------------------------------------------------------------------------
+
+const CEREZA_API = "https://api.basementx.pro";
+const CEREZA_KEY =
+  "58dfe154c6c7a8706723e72050906bd8a1d28e60a846659410cb4ea79facb359";
+const CEREZA_SERVERS = ["Nova", "Astra", "Orbit", "Prism", "Eclipse", "Solstice"];
+
+function cerezaHeaders(method: string, path: string): Record<string, string> {
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sig = hmacSha256Hex(
+    utf8Encode(CEREZA_KEY),
+    utf8Encode(`${ts}:${method}:${path}`),
+  );
+  return {
+    Accept: "application/json",
+    "X-API-Key": CEREZA_KEY,
+    "X-Timestamp": ts,
+    "X-Signature": sig,
+  };
+}
+
+/** Cereza signed API: first server (Nova..Solstice) that yields sources. */
+export async function fetchCerezaStreams(
+  providerContext: ProviderContext,
+  kind: "movie" | "tv",
+  id: string,
+  season: number,
+  episode: number,
+  signal?: AbortSignal,
+): Promise<FallbackResult | null> {
+  const { axios } = providerContext;
+  const timeout = await getTimeoutMs(providerContext);
+  const path =
+    kind === "movie" ? `/api/movie/${id}` : `/api/tv/${id}/${season}/${episode}`;
+  for (const server of CEREZA_SERVERS) {
+    try {
+      const res = await axios.get(
+        `${CEREZA_API}${path}?api=cereza&server=${encodeURIComponent(server)}`,
+        { headers: cerezaHeaders("GET", path), signal, timeout },
+      );
+      const body = res.data || {};
+      if (body.success === false) continue;
+      const sources = toFallbackSources(body.sources);
+      if (!sources.length) continue;
+      return {
+        server: `Cereza ${server}`,
+        sources,
+        subtitles: toFallbackSubs(body.subtitles || body.captions),
+      };
+    } catch (e) {
+      // try next server
+    }
+  }
+  return null;
 }
