@@ -614,7 +614,8 @@ export const getStream = async function ({
   const parsed = parseCyLink(link);
   if (!parsed.kind || !parsed.id) return [];
 
-  const streams = await resolveStreams(providerContext, parsed, signal, settings.autoSubtitles);
+  let streams = await resolveStreams(providerContext, parsed, signal, settings.autoSubtitles);
+  if (streams.length) streams = await fbFilterPlayable(providerContext, streams);
   if (!streams.length) {
     const fb = await resolveCrossFallbacks(
       providerContext,

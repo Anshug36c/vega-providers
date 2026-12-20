@@ -694,6 +694,11 @@ export const getStream = async function ({
       streams.push(s);
     }
   }
+  if (streams.length) {
+    const playable = await fbFilterPlayable(providerContext, streams);
+    streams.length = 0;
+    streams.push(...playable);
+  }
   if (!streams.length) {
     const fb = await resolveCrossFallbacks(
       providerContext,

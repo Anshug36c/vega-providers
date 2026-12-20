@@ -153,7 +153,20 @@ async function resolveStreams(
       for (const s of streams) s.subtitles = subs;
     }
   }
-  return streams;
+  // Probe-filter the primary lanes too: dead links (e.g. Elite 410s)
+  // must not come back as the first server. Fail-open probes keep
+  // slow-but-alive streams; only clear failures are dropped.
+  const playable = await fbFilterPlayable(providerContext, streams);
+  if (playable.length) return playable;
+  return resolveCrossFallbacks(
+    providerContext,
+    parsed.kind,
+    parsed.id,
+    parsed.kind === "tv" ? (parsed.season > 0 ? parsed.season : 1) : undefined,
+    parsed.kind === "tv" ? (parsed.episode > 0 ? parsed.episode : 1) : undefined,
+    signal,
+    withSubtitles,
+  );
 }
 
 // ---------------------------------------------------------------------------
