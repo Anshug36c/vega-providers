@@ -61,5 +61,14 @@
     "type": "global",
     "hasSettings": true,
     "disabled": false
+  },
+  {
+    "display_name": "ZXCStream",
+    "value": "zxcstream",
+    "version": "1.0",
+    "icon": "https://zxcstream.com/favicon.ico",
+    "type": "global",
+    "hasSettings": true,
+    "disabled": false
   }
 ]
