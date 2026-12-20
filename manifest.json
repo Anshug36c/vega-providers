@@ -52,5 +52,14 @@
     "type": "global",
     "hasSettings": true,
     "disabled": false
+  },
+  {
+    "display_name": "BasementX",
+    "value": "basementx",
+    "version": "1.0",
+    "icon": "https://basementx.pro/favicon.ico",
+    "type": "global",
+    "hasSettings": true,
+    "disabled": false
   }
 ]
