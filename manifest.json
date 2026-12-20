@@ -29,7 +29,7 @@
   {
     "display_name": "AniCine",
     "value": "anicine",
-    "version": "1.0",
+    "version": "1.1",
     "icon": "https://anicine.live/favicon.ico",
     "type": "global",
     "hasSettings": true,
