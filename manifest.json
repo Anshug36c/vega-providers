@@ -115,5 +115,50 @@
     "type": "global",
     "hasSettings": true,
     "disabled": false
+  },
+  {
+    "display_name": "PornL",
+    "value": "pornl",
+    "version": "1.0",
+    "icon": "https://cdn.jsdelivr.net/gh/Anshug36c/vega-providers@main/providers/pornl/icon.svg",
+    "type": "global",
+    "hasSettings": true,
+    "disabled": false
+  },
+  {
+    "display_name": "TXXX",
+    "value": "txxx",
+    "version": "1.0",
+    "icon": "https://cdn.jsdelivr.net/gh/Anshug36c/vega-providers@main/providers/txxx/icon.svg",
+    "type": "global",
+    "hasSettings": true,
+    "disabled": false
+  },
+  {
+    "display_name": "UPornia",
+    "value": "upornia",
+    "version": "1.0",
+    "icon": "https://cdn.jsdelivr.net/gh/Anshug36c/vega-providers@main/providers/upornia/icon.svg",
+    "type": "global",
+    "hasSettings": true,
+    "disabled": false
+  },
+  {
+    "display_name": "Pornhub",
+    "value": "pornhub",
+    "version": "1.0",
+    "icon": "https://cdn.jsdelivr.net/gh/Anshug36c/vega-providers@main/providers/pornhub/icon.svg",
+    "type": "global",
+    "hasSettings": true,
+    "disabled": false
+  },
+  {
+    "display_name": "XHamster",
+    "value": "xhamster",
+    "version": "1.0",
+    "icon": "https://cdn.jsdelivr.net/gh/Anshug36c/vega-providers@main/providers/xhamster/icon.svg",
+    "type": "global",
+    "hasSettings": true,
+    "disabled": false
   }
 ]
