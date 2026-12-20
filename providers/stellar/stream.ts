@@ -184,19 +184,50 @@ async function fbProbeOk(providerContext: ProviderContext, s: Stream): Promise<b
       const B: any = (globalThis as any).Buffer;
       if (!B) return true;
       const dec = B.from(String(s.link).split(",")[1] || "", "base64").toString("utf8", 0, 60);
+      if (dec.indexOf("#EXTM3U") === 0) s.type = "m3u8";
       return dec.indexOf("#EXTM3U") === 0;
     }
     const res = await providerContext.axios.get(s.link, {
       headers: { ...(s.headers || {}), Range: "bytes=0-1023" },
-      responseType: "text",
+      responseType: "arraybuffer",
       timeout: 6000,
       validateStatus: () => true,
       maxRedirects: 5,
     });
-    const body = typeof res.data === "string" ? res.data : "";
-    if (s.type === "m3u8") return body.trimStart().indexOf("#EXTM3U") === 0;
-    if (s.type === "mpd") return body.indexOf("<MPD") !== -1 || res.status === 200;
-    return res.status >= 200 && res.status < 400;
+    const status = res.status;
+    if (!(status >= 200 && status < 400)) return false;
+
+    // Sniff the actual container from the first bytes and correct the
+    // declared type when the URL-based guess was wrong (signed HLS
+    // URLs without ".m3u8", extensionless MKVs, ...). A mislabeled
+    // type makes the app player fail with "unable to read video
+    // container" even though the URL itself is fine.
+    const data: any = res.data;
+    if (typeof data === "string") {
+      const body = data;
+      const trimmed = body.replace(/^\s+/, "");
+      if (/^<!doctype|^\s*<html/i.test(body)) return false;
+      if (trimmed.indexOf("#EXTM3U") === 0) { s.type = "m3u8"; return true; }
+      if (body.indexOf("<MPD") !== -1) { s.type = "mpd"; return true; }
+      if (body.slice(4, 8) === "ftyp") { s.type = "mp4"; return true; }
+      if (s.type === "m3u8") return false;
+      return true;
+    }
+    const bytes: any =
+      data && data.byteLength !== undefined ? new Uint8Array(data) : null;
+    if (bytes && bytes.length >= 4) {
+      let head = "";
+      const n = Math.min(bytes.length, 1024);
+      for (let i = 0; i < n; i++) head += String.fromCharCode(bytes[i]);
+      const trimmed = head.replace(/^\s+/, "");
+      if (/^<!doctype|^\s*<html/i.test(head)) return false; // HTML error page
+      if (trimmed.indexOf("#EXTM3U") === 0) { s.type = "m3u8"; return true; }
+      if (head.indexOf("<MPD") !== -1) { s.type = "mpd"; return true; }
+      if (bytes.length > 8 && head.slice(4, 8) === "ftyp") { s.type = "mp4"; return true; }
+      if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) { s.type = "mkv"; return true; }
+      if (s.type === "m3u8") return false; // declared HLS but bytes are not a playlist
+    }
+    return true;
   } catch (e) {
     return true; // network/timeout: unknown, keep the stream
   }

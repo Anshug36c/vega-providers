@@ -2,7 +2,7 @@
   {
     "display_name": "Cinezo",
     "value": "cinezo",
-    "version": "1.1",
+    "version": "1.2",
     "icon": "https://www.cinezo.st/favicon.ico",
     "type": "global",
     "hasSettings": true,
@@ -11,7 +11,7 @@
   {
     "display_name": "ArrowTV",
     "value": "arrowtv",
-    "version": "1.1",
+    "version": "1.2",
     "icon": "https://arrowtv.net/favicon.ico",
     "type": "global",
     "hasSettings": true,
@@ -20,7 +20,7 @@
   {
     "display_name": "AniCine",
     "value": "anicine",
-    "version": "1.2",
+    "version": "1.3",
     "icon": "https://anicine.live/favicon.ico",
     "type": "global",
     "hasSettings": true,
@@ -29,7 +29,7 @@
   {
     "display_name": "Cyneva",
     "value": "cyneva",
-    "version": "1.1",
+    "version": "1.2",
     "icon": "https://cyneva.space/favicon.ico",
     "type": "global",
     "hasSettings": true,
@@ -38,7 +38,7 @@
   {
     "display_name": "NFlixTV",
     "value": "nflixtv",
-    "version": "1.2",
+    "version": "1.3",
     "icon": "https://cdn.jsdelivr.net/gh/Anshug36c/vega-providers@main/providers/nflixtv/icon.svg",
     "type": "global",
     "hasSettings": true,
@@ -47,7 +47,7 @@
   {
     "display_name": "Stellar",
     "value": "stellar",
-    "version": "1.0",
+    "version": "1.1",
     "icon": "https://cdn.jsdelivr.net/gh/Anshug36c/vega-providers@main/providers/stellar/icon.svg",
     "type": "global",
     "hasSettings": true,

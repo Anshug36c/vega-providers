@@ -303,7 +303,15 @@ export function streamKind(url: string, kindHint?: string): string {
   const path = String(url || "").toLowerCase().split(/[?#]/)[0];
   const k = String(kindHint || "").toLowerCase();
   if (k === "mpd" || path.slice(-4) === ".mpd") return "mpd";
-  if (k === "mp4" || /\.(mp4|mkv|webm|avi)$/.test(path)) return "mp4";
+  if (k === "mkv" || path.slice(-4) === ".mkv") return "mkv";
+  if (k === "webm" || path.slice(-5) === ".webm") return "webm";
+  if (
+    k === "mp4" ||
+    path.slice(-4) === ".mp4" ||
+    path.slice(-4) === ".mov" ||
+    path.slice(-4) === ".avi"
+  )
+    return "mp4";
   return "m3u8";
 }
 
