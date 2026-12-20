@@ -1,0 +1,168 @@
+import { ProviderContext, Stream, TextTracks } from "../types";
+import {
+  absUrl,
+  bucketForHeight,
+  fetchStreams,
+  parseCyLink,
+  qualityHeight,
+  streamHeaders,
+  streamKind,
+  toTextTrackList,
+} from "./cy";
+
+interface CySettings {
+  preferredQuality: string;
+  allowedResolutions: string[];
+  autoSubtitles: boolean;
+}
+
+async function readSettings(providerContext: ProviderContext): Promise<CySettings> {
+  const fallback: CySettings = {
+    preferredQuality: "auto",
+    allowedResolutions: ["2160", "1080", "720", "480", "360"],
+    autoSubtitles: true,
+  };
+  try {
+    const kv: any = (providerContext as any).kvStore;
+    if (!kv || typeof kv.get !== "function") return fallback;
+    const [preferredQuality, allowedResolutions, autoSubtitles] = await Promise.all([
+      kv.get("preferredQuality"),
+      kv.get("allowedResolutions"),
+      kv.get("autoSubtitles"),
+    ]);
+    return {
+      preferredQuality:
+        preferredQuality !== undefined && preferredQuality !== null
+          ? String(preferredQuality)
+          : fallback.preferredQuality,
+      allowedResolutions: Array.isArray(allowedResolutions)
+        ? allowedResolutions.map((v: any) => String(v))
+        : fallback.allowedResolutions,
+      autoSubtitles:
+        autoSubtitles === undefined || autoSubtitles === null ? true : !!autoSubtitles,
+    };
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function heightOf(stream: Stream): number | undefined {
+  const h = parseInt(String(stream.quality || ""), 10);
+  return isNaN(h) ? undefined : h;
+}
+
+function applySettings(streams: Stream[], settings: CySettings): Stream[] {
+  if (!streams.length) return streams;
+  let filtered = streams.filter((s) => {
+    const bucket = bucketForHeight(heightOf(s));
+    return bucket === undefined || settings.allowedResolutions.indexOf(bucket) !== -1;
+  });
+  if (!filtered.length) filtered = streams;
+  if (settings.preferredQuality && settings.preferredQuality !== "auto") {
+    const idx = filtered.findIndex(
+      (s) => bucketForHeight(heightOf(s)) === settings.preferredQuality,
+    );
+    if (idx > 0) {
+      const picked = filtered.splice(idx, 1)[0];
+      filtered.unshift(picked);
+    }
+  }
+  return filtered;
+}
+
+function heightFromUrl(url: string): number | undefined {
+  const s = String(url || "");
+  const m =
+    s.match(/[^a-z0-9](\d{3,4})p(?:[^a-z0-9]|$)/i) || s.match(/x(\d{3,4})(?:[^0-9]|$)/i);
+  if (!m) return undefined;
+  const n = parseInt(m[1], 10);
+  return isNaN(n) ? undefined : n;
+}
+
+function isEnglishSource(src: any): boolean {
+  if (!src || !Array.isArray(src.languages) || !src.languages.length) return true;
+  for (const l of src.languages) {
+    const v = String(l || "").toLowerCase();
+    if (v === "en" || v === "english") return true;
+  }
+  return false;
+}
+
+async function resolveStreams(
+  providerContext: ProviderContext,
+  parsed: ReturnType<typeof parseCyLink>,
+  signal?: AbortSignal,
+  withSubtitles?: boolean,
+): Promise<Stream[]> {
+  const kind = parsed.kind as "movie" | "tv";
+  const season = kind === "tv" ? (parsed.season > 0 ? parsed.season : 1) : 1;
+  const episode = kind === "tv" ? (parsed.episode > 0 ? parsed.episode : 1) : 1;
+
+  let data: any;
+  try {
+    data = await fetchStreams(providerContext, kind, parsed.id, season, episode, signal);
+  } catch (e) {
+    return [];
+  }
+
+  const sources = Array.isArray(data && data.sources) ? data.sources : [];
+  if (!sources.length) return [];
+
+  const subs: TextTracks = toTextTrackList(data.subtitles, withSubtitles !== false);
+  const headers = streamHeaders();
+
+  // English-audio sources first (stable), then others; the API already
+  // ranks by quality within each group.
+  const ordered = [
+    ...sources.filter(isEnglishSource),
+    ...sources.filter((s: any) => !isEnglishSource(s)),
+  ];
+
+  const streams: Stream[] = [];
+  const seen = new Set<string>();
+  for (const src of ordered) {
+    if (!src || typeof src !== "object") continue;
+    const rawUrl = String(src.url || src.playlist || src.file || "");
+    if (!rawUrl) continue;
+    const url = absUrl(rawUrl);
+    if (seen.has(url)) continue;
+    seen.add(url);
+    const h =
+      (typeof src.resolution === "number" ? src.resolution : undefined) ||
+      qualityHeight(src.quality) ||
+      heightFromUrl(url);
+    const stream: Stream = {
+      server: String(src.serverName || src.providerLabel || src.providerId || "Cyneva"),
+      link: url,
+      type: streamKind(url, src.kind),
+      quality: h ? bucketForHeight(h) : undefined,
+      headers,
+    };
+    if (subs.length) stream.subtitles = subs;
+    streams.push(stream);
+  }
+  return streams;
+}
+
+export const getStream = async function ({
+  link,
+  type,
+  signal,
+  providerContext,
+  isDownload,
+}: {
+  link: string;
+  type: string;
+  signal?: AbortSignal;
+  providerContext: ProviderContext;
+  isDownload?: boolean;
+}): Promise<Stream[]> {
+  void type;
+  void isDownload;
+  const settings = await readSettings(providerContext);
+  const parsed = parseCyLink(link);
+  if (!parsed.kind || !parsed.id) return [];
+
+  const streams = await resolveStreams(providerContext, parsed, signal, settings.autoSubtitles);
+  return applySettings(streams, settings);
+};

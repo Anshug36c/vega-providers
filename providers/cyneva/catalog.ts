@@ -1,0 +1,39 @@
+// Home rows and genre filters for Cyneva.
+//
+// Filters are opaque to the Vega app; posts.ts interprets them:
+//   "/trending"              -> trending type=all
+//   "/trending/movie|tv"     -> trending type=movie|tv
+//   "/top/movie|tv"          -> discover sortBy=vote_average.desc
+//   "/discover/movie|tv"     -> discover by popularity
+//   "/discover/movie?genre=28" -> discover with genreId
+//   "/anime"                 -> discover tv genreId=16 (animation)
+//   "/genre/action"          -> TMDB genre (movie+tv merged)
+
+export const catalog = [
+  { title: "Trending Now", filter: "/trending" },
+  { title: "Trending Movies", filter: "/trending/movie" },
+  { title: "Trending TV Shows", filter: "/trending/tv" },
+  { title: "Top Rated Movies", filter: "/top/movie" },
+  { title: "Top Rated TV Shows", filter: "/top/tv" },
+  { title: "Popular Anime", filter: "/anime" },
+  { title: "Action Movies", filter: "/discover/movie?genre=28" },
+  { title: "Animation", filter: "/discover/movie?genre=16" },
+];
+
+export const genres = [
+  { title: "Action", filter: "/genre/action" },
+  { title: "Adventure", filter: "/genre/adventure" },
+  { title: "Animation", filter: "/genre/animation" },
+  { title: "Comedy", filter: "/genre/comedy" },
+  { title: "Crime", filter: "/genre/crime" },
+  { title: "Documentary", filter: "/genre/documentary" },
+  { title: "Drama", filter: "/genre/drama" },
+  { title: "Family", filter: "/genre/family" },
+  { title: "Fantasy", filter: "/genre/fantasy" },
+  { title: "Horror", filter: "/genre/horror" },
+  { title: "Mystery", filter: "/genre/mystery" },
+  { title: "Romance", filter: "/genre/romance" },
+  { title: "Science Fiction", filter: "/genre/science-fiction" },
+  { title: "Thriller", filter: "/genre/thriller" },
+  { title: "Western", filter: "/genre/western" },
+];
