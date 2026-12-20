@@ -345,7 +345,7 @@ async function resolvePornhub(
       link: d.url,
       type: isHls ? "m3u8" : "mp4",
       quality: bucket,
-      headers: UA_HEADERS,
+      headers: headers,
     });
   }
   return sortByHeightDesc(out);

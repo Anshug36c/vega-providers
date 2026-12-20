@@ -106,6 +106,10 @@ export interface PhCard {
   vkey: string;
   title: string;
   image: string;
+  // Smaller signed variant (mobile cards carry a 160x120
+  // thumbnailUrl in their kebab-menu JSON) — preferred source
+  // for inlining since poster-sized PNGs are far too large.
+  thumbSmall?: string;
 }
 
 // Regex-only card extraction (fallback when cheerio yields
@@ -187,9 +191,19 @@ function parseCardsRegex(html: string): PhCard[] {
       }
     }
 
+    let thumbSmall = "";
+    {
+      const un = seg
+        .replace(/&quot;/g, '"')
+        .replace(/&amp;/g, "&")
+        .replace(/\\\//g, "/");
+      const tm = un.match(/"thumbnailUrl"\s*:\s*"(https?:\/\/[^"]+)"/);
+      if (tm && tm[1].indexOf("rs:fit:160:120") !== -1) thumbSmall = tm[1];
+    }
+
     if (v && (title || image)) {
       seen.add(v);
-      out.push({ vkey: v, title, image });
+      out.push({ vkey: v, title, image, thumbSmall });
     }
   }
   return out;
@@ -251,13 +265,187 @@ export function parseCardsHtml(providerContext: ProviderContext, html: string): 
           $el.find('img[src^="http"]').first().attr("src"),
         ]);
 
-        out.push({ vkey: m[1], title, image });
+        let thumbSmall = "";
+        try {
+          const more =
+            $el.find("[data-more-action]").first().attr("data-more-action") || "";
+          const hay = more.replace(/\\\//g, "/");
+          const tm = hay.match(/"thumbnailUrl"\s*:\s*"(https?:\/\/[^"]+)"/);
+          if (tm && tm[1].indexOf("rs:fit:160:120") !== -1) thumbSmall = tm[1];
+        } catch (e) {
+          // best-effort small-thumb extraction
+        }
+
+        out.push({ vkey: m[1], title, image, thumbSmall });
       },
     );
   } catch (e) {
     // fall through to regex extraction below
   }
   return out.length ? out.filter((c) => c.vkey) : parseCardsRegex(html);
+}
+
+// ---------------------------------------------------------------------------
+// Thumbnail inlining. Pornhub's modern thumbnails (pix-*.phncdn.com
+// signed ?hash=/hdnea= URLs) return 403 unless the request carries
+// a pornhub.com Referer — which the app's image loader does not
+// send, so signed thumbs render as broken images in-app. We fetch
+// them here (desktop UA + Referer, same session as the listing)
+// and inline as data URIs. Unsigned thumbs (ei.phncdn.com) load
+// fine bare and are left as plain URLs. Any failure keeps the
+// original URL, so listings degrade to the previous behaviour.
+// ---------------------------------------------------------------------------
+
+const B64CHARS =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function b64encodeBytes(bytes: Uint8Array): string {
+  let out = "";
+  const n = bytes.length;
+  for (let i = 0; i < n; i += 3) {
+    const b0 = bytes[i];
+    const b1 = i + 1 < n ? bytes[i + 1] : 0;
+    const b2 = i + 2 < n ? bytes[i + 2] : 0;
+    out += B64CHARS.charAt(b0 >> 2);
+    out += B64CHARS.charAt(((b0 & 3) << 4) | (b1 >> 4));
+    out += i + 1 < n ? B64CHARS.charAt(((b1 & 15) << 2) | (b2 >> 6)) : "=";
+    out += i + 2 < n ? B64CHARS.charAt(b2 & 63) : "=";
+  }
+  return out;
+}
+
+function toUint8Array(data: any): Uint8Array | null {
+  if (!data) return null;
+  try {
+    if (data instanceof Uint8Array) return data;
+    if (
+      typeof ArrayBuffer !== "undefined" &&
+      data instanceof ArrayBuffer
+    )
+      return new Uint8Array(data);
+    if (Array.isArray(data)) return Uint8Array.from(data as number[]);
+    if (typeof data === "string") {
+      const a = new Uint8Array(data.length);
+      for (let i = 0; i < data.length; i++) a[i] = data.charCodeAt(i) & 0xff;
+      return a;
+    }
+    if (typeof data.length === "number") {
+      const a = new Uint8Array(data.length);
+      for (let i = 0; i < data.length; i++) a[i] = Number(data[i]) & 0xff;
+      return a;
+    }
+  } catch (e) {
+    return null;
+  }
+  return null;
+}
+
+function sniffImageType(b: Uint8Array): string {
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff)
+    return "image/jpeg";
+  if (
+    b.length >= 4 &&
+    b[0] === 0x89 &&
+    b[1] === 0x50 &&
+    b[2] === 0x4e &&
+    b[3] === 0x47
+  )
+    return "image/png";
+  if (b.length >= 3 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46)
+    return "image/gif";
+  if (
+    b.length >= 12 &&
+    b[0] === 0x52 &&
+    b[1] === 0x49 &&
+    b[2] === 0x46 &&
+    b[8] === 0x57 &&
+    b[9] === 0x45 &&
+    b[10] === 0x42 &&
+    b[11] === 0x50
+  )
+    return "image/webp";
+  return "";
+}
+
+function isSignedPixThumb(u: string): boolean {
+  return /phncdn\.com/i.test(u) && /[?&](hash|hdnea)=/.test(u);
+}
+
+const THUMB_MAX_BYTES = 220 * 1024;
+const THUMB_TOTAL_MAX = 4 * 1024 * 1024;
+
+async function fetchThumbDataUri(
+  providerContext: ProviderContext,
+  url: string,
+  timeoutMs: number,
+): Promise<string> {
+  const { axios } = providerContext;
+  const headers = {
+    ...pageHeaders(providerContext),
+    Referer: "https://www.pornhub.com/",
+  };
+  const res: any = await axios.get(url, {
+    headers,
+    timeout: timeoutMs,
+    responseType: "arraybuffer",
+    validateStatus: () => true,
+    maxRedirects: 5,
+    transformResponse: [(d: any) => d],
+  });
+  const status = Number(res && res.status);
+  if (!(status >= 200 && status < 300)) return "";
+  const bytes = toUint8Array(res.data);
+  if (!bytes || !bytes.length || bytes.length > THUMB_MAX_BYTES) return "";
+  let ct = "";
+  try {
+    const h = (res.headers && res.headers["content-type"]) || "";
+    ct = String(h).split(";")[0].trim().toLowerCase();
+  } catch (e) {
+    // fall through to sniffing
+  }
+  if (ct.indexOf("image/") !== 0) ct = sniffImageType(bytes);
+  if (!ct) return "";
+  return `data:${ct};base64,${b64encodeBytes(bytes)}`;
+}
+
+async function inlineCardThumbs(
+  providerContext: ProviderContext,
+  cards: PhCard[],
+): Promise<void> {
+  const jobs: { card: PhCard; cands: string[] }[] = [];
+  for (const c of cards) {
+    const cands: string[] = [];
+    for (const u of [c.thumbSmall || "", c.image || ""]) {
+      if (u && isSignedPixThumb(u) && cands.indexOf(u) === -1) cands.push(u);
+    }
+    if (cands.length) jobs.push({ card: c, cands });
+  }
+  if (!jobs.length) return;
+  const timeoutMs = Math.min(await getTimeoutMs(providerContext), 12000);
+  let totalBytes = 0;
+  let cursor = 0;
+  const worker = async (): Promise<void> => {
+    while (cursor < jobs.length) {
+      const job = jobs[cursor++];
+      if (totalBytes > THUMB_TOTAL_MAX) return;
+      for (const u of job.cands) {
+        try {
+          const uri = await fetchThumbDataUri(providerContext, u, timeoutMs);
+          if (uri) {
+            job.card.image = uri;
+            totalBytes += uri.length;
+            break;
+          }
+        } catch (e) {
+          // try next candidate, else keep original URL
+        }
+      }
+    }
+  };
+  const pool: Promise<void>[] = [];
+  const width = Math.min(6, jobs.length);
+  for (let i = 0; i < width; i++) pool.push(worker());
+  await Promise.all(pool);
 }
 
 export async function fetchListing(
@@ -276,6 +464,11 @@ export async function fetchListing(
       const html2 = await fetchTextUrl(providerContext, alt, headers, signal);
       cards = parseCardsHtml(providerContext, html2);
     }
+  }
+  try {
+    await inlineCardThumbs(providerContext, cards);
+  } catch (e) {
+    // thumbnail inlining is best-effort; raw listing still returns
   }
   return cards;
 }
