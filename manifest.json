@@ -1,14 +1,5 @@
 [
   {
-    "display_name": "Internet Archive",
-    "value": "internetArchive",
-    "version": "1.0",
-    "icon": "https://archive.org/favicon.ico",
-    "type": "global",
-    "hasSettings": true,
-    "disabled": false
-  },
-  {
     "display_name": "Cinezo",
     "value": "cinezo",
     "version": "1.0",
@@ -40,24 +31,6 @@
     "value": "racz",
     "version": "1.0",
     "icon": "https://www.racz.to/favicon.ico",
-    "type": "global",
-    "hasSettings": true,
-    "disabled": false
-  },
-  {
-    "display_name": "Aniyan",
-    "value": "aniyan",
-    "version": "1.0",
-    "icon": "https://aniyan.to/favicon.ico",
-    "type": "global",
-    "hasSettings": true,
-    "disabled": false
-  },
-  {
-    "display_name": "Miruro",
-    "value": "miruro",
-    "version": "1.0",
-    "icon": "https://miruro.to/favicon.ico",
     "type": "global",
     "hasSettings": true,
     "disabled": false
