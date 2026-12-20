@@ -353,6 +353,369 @@ async function resolveAnimeTmdbId(
   return null;
 }
 
+// ---------------------------------------------------------------------------
+// Cross-provider fallbacks (TMDB-id keyed sister APIs). Consulted only
+// when every primary source above returns nothing. Results are
+// playability-filtered so dead links never surface as servers.
+// ---------------------------------------------------------------------------
+
+const FB_NF_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
+const FB_CYNEVA_API = "https://api.cyneva.space";
+const FB_NFLIX_BASE = "https://nflixtv.cc";
+const FB_NFLIX_SUBS = "https://sub.vdrk.site";
+
+async function fbGetJson(
+  providerContext: ProviderContext,
+  url: string,
+  headers: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<any | null> {
+  try {
+    const res = await providerContext.axios.get(url, {
+      headers,
+      signal,
+      timeout: 15000,
+      responseType: "text",
+      validateStatus: () => true,
+    });
+    if (!res || res.status < 200 || res.status >= 300) return null;
+    const data = res.data;
+    return typeof data === "string" ? JSON.parse(data) : data || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function fbAbsUrl(base: string, u: string): string {
+  const s = String(u || "");
+  return s.indexOf("/") === 0 ? `${base}${s}` : s;
+}
+
+function fbQualityHeight(label?: string | number): number | undefined {
+  if (typeof label === "number" && label > 0) return label;
+  const s = String(label || "").toLowerCase();
+  if (s.indexOf("2160") !== -1 || s.indexOf("4k") !== -1) return 2160;
+  const m = s.match(/(\d{3,4})/);
+  if (m) {
+    const n = parseInt(m[1], 10);
+    if (!isNaN(n)) return n;
+  }
+  return undefined;
+}
+
+function fbHeightFromUrl(url: string): number | undefined {
+  const s = String(url || "");
+  const m =
+    s.match(/[^a-z0-9](\d{3,4})p(?:[^a-z0-9]|$)/i) || s.match(/x(\d{3,4})(?:[^0-9]|$)/i);
+  if (!m) return undefined;
+  const n = parseInt(m[1], 10);
+  return isNaN(n) ? undefined : n;
+}
+
+async function fbProbeOk(providerContext: ProviderContext, s: Stream): Promise<boolean> {
+  try {
+    if (String(s.link).indexOf("data:") === 0) {
+      const B: any = (globalThis as any).Buffer;
+      if (!B) return true;
+      const dec = B.from(String(s.link).split(",")[1] || "", "base64").toString("utf8", 0, 60);
+      return dec.indexOf("#EXTM3U") === 0;
+    }
+    const res = await providerContext.axios.get(s.link, {
+      headers: { ...(s.headers || {}), Range: "bytes=0-1023" },
+      responseType: "text",
+      timeout: 6000,
+      validateStatus: () => true,
+      maxRedirects: 5,
+    });
+    const body = typeof res.data === "string" ? res.data : "";
+    if (s.type === "m3u8") return body.trimStart().indexOf("#EXTM3U") === 0;
+    if (s.type === "mpd") return body.indexOf("<MPD") !== -1 || res.status === 200;
+    return res.status >= 200 && res.status < 400;
+  } catch (e) {
+    return true; // network/timeout: unknown, keep the stream
+  }
+}
+
+async function fbFilterPlayable(
+  providerContext: ProviderContext,
+  streams: Stream[],
+): Promise<Stream[]> {
+  if (!streams.length) return streams;
+  const probeCount = Math.min(streams.length, 6);
+  const verdicts = await Promise.all(
+    streams.slice(0, probeCount).map((s) => fbProbeOk(providerContext, s)),
+  );
+  return streams.filter((_, i) => i >= probeCount || verdicts[i]);
+}
+
+async function resolveCynevaFallback(
+  providerContext: ProviderContext,
+  kind: string,
+  id: string,
+  season?: number,
+  episode?: number,
+  signal?: AbortSignal,
+  withSubtitles?: boolean,
+): Promise<Stream[]> {
+  const path =
+    kind === "tv"
+      ? `/api/v1/streams/tv/${id}?season=${season || 1}&episode=${episode || 1}`
+      : `/api/v1/streams/movie/${id}`;
+  const j = await fbGetJson(
+    providerContext,
+    `${FB_CYNEVA_API}${path}`,
+    { "User-Agent": FB_NF_UA, Referer: "https://cyneva.space/", Accept: "application/json" },
+    signal,
+  );
+  const sources = Array.isArray(j && j.sources) ? j.sources : [];
+  if (!sources.length) return [];
+  const subs: TextTracks = [];
+  if (withSubtitles !== false && Array.isArray(j && j.subtitles)) {
+    const seen = new Set<string>();
+    for (const s of j.subtitles) {
+      if (!s || !s.url) continue;
+      const url = fbAbsUrl(FB_CYNEVA_API, String(s.url));
+      if (seen.has(url)) continue;
+      seen.add(url);
+      const name = languageName(s.label || s.lang || s.language || "");
+      const clean = url.split(/[?#]/)[0].toLowerCase();
+      subs.push({
+        title: name,
+        language: name,
+        type: clean.slice(-4) === ".srt" ? "application/x-subrip" : "text/vtt",
+        uri: url,
+      });
+    }
+  }
+  const headers = {
+    "User-Agent": FB_NF_UA,
+    Origin: "https://cyneva.space",
+    Referer: "https://cyneva.space/",
+  };
+  const out: Stream[] = [];
+  const seen = new Set<string>();
+  for (const src of sources) {
+    if (!src || typeof src !== "object") continue;
+    const raw = String(src.url || src.playlist || src.file || "");
+    if (!raw) continue;
+    const url = fbAbsUrl(FB_CYNEVA_API, raw);
+    if (seen.has(url)) continue;
+    seen.add(url);
+    const h =
+      (typeof src.resolution === "number" ? src.resolution : undefined) ||
+      fbQualityHeight(src.quality) ||
+      fbHeightFromUrl(url);
+    const stream: Stream = {
+      server: String(src.serverName || src.providerLabel || src.providerId || "Cyneva"),
+      link: url,
+      type: streamKind(url),
+      quality: bucketForHeight(h),
+      headers,
+    };
+    if (subs.length) stream.subtitles = subs;
+    out.push(stream);
+  }
+  return out;
+}
+
+async function resolveNfFallback(
+  providerContext: ProviderContext,
+  kind: string,
+  id: string,
+  season: number | undefined,
+  episode: number | undefined,
+  title: string,
+  year: string,
+  signal?: AbortSignal,
+  withSubtitles?: boolean,
+): Promise<Stream[]> {
+  const baseH = {
+    "User-Agent": FB_NF_UA,
+    Accept: "application/json",
+    Referer: `${FB_NFLIX_BASE}/rift-player/player-shell.html`,
+  };
+  const lease = await fbGetJson(
+    providerContext,
+    `${FB_NFLIX_BASE}/api/play-lease?id=${encodeURIComponent(id)}`,
+    baseH,
+    signal,
+  );
+  const token = String((lease && lease.token) || "");
+  if (!token) return [];
+  const headers = { ...baseH, "X-Nflix-Play": "1", "X-Nflix-Lease": token };
+  const laneLabel: Record<string, string> = {
+    elite: "Elite",
+    vseeboxv6: "VseeBoxV6",
+    "tiktok-cdn": "TikTok CDN",
+    antova: "Animie",
+  };
+  const results = await Promise.allSettled(
+    Object.keys(laneLabel).map(async (lane) => {
+      const params: Array<[string, string]> = [
+        ["id", id],
+        ["type", kind],
+      ];
+      if (kind === "tv") {
+        params.push(["season", String(season || 1)], ["episode", String(episode || 1)]);
+      }
+      if (title) params.push(["title", title]);
+      if (year) params.push(["year", year]);
+      const qs = params
+        .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+        .join("&");
+      const j = await fbGetJson(
+        providerContext,
+        `${FB_NFLIX_BASE}/api/${lane}-direct/api/v1/play?${qs}`,
+        headers,
+        signal,
+      );
+      const list =
+        j && Array.isArray(j.sources)
+          ? j.sources
+          : j && Array.isArray(j.menuSources)
+            ? j.menuSources
+            : [];
+      return list
+        .filter((s: any) => s && typeof s === "object" && s.ok !== false)
+        .map((s: any) => ({ lane, s }));
+    }),
+  );
+  const raw: Array<{ lane: string; s: any }> = [];
+  for (const r of results) {
+    if (r.status === "fulfilled" && r.value) raw.push(...r.value);
+  }
+  if (!raw.length) return [];
+  let subs: TextTracks = [];
+  if (withSubtitles !== false) {
+    const sp =
+      kind === "tv"
+        ? `/v1/tv/${id}/${season || 1}/${episode || 1}`
+        : `/v1/movie/${id}`;
+    const sj = await fbGetJson(
+      providerContext,
+      `${FB_NFLIX_SUBS}${sp}`,
+      { "User-Agent": FB_NF_UA, Referer: `${FB_NFLIX_BASE}/`, Accept: "application/json" },
+      signal,
+    );
+    if (Array.isArray(sj)) {
+      const seen = new Set<string>();
+      for (const s of sj) {
+        const f = String((s && s.file) || "");
+        const label = String((s && s.label) || "").trim();
+        if (!f || !label || seen.has(f)) continue;
+        seen.add(f);
+        subs.push({ title: label, language: label, type: "text/vtt", uri: f });
+      }
+    }
+  }
+  const out: Stream[] = [];
+  const seen = new Set<string>();
+  for (const { lane, s } of raw) {
+    const url = String(s.url || s.directUrl || s.hlsUrl || s.playlistPath || "");
+    if (!url || seen.has(url) || url.indexOf("data:") === 0) continue;
+    seen.add(url);
+    const h =
+      (typeof s.quality_height === "number" ? s.quality_height : undefined) ||
+      fbQualityHeight(s.quality) ||
+      fbQualityHeight(s.progressiveQuality) ||
+      fbHeightFromUrl(url);
+    const hdrs: Record<string, string> = { "User-Agent": FB_NF_UA };
+    if (s.referer) hdrs.Referer = String(s.referer);
+    if (s.origin) hdrs.Origin = String(s.origin);
+    const stream: Stream = {
+      server:
+        String(s.label || s.server || laneLabel[lane] || "NFlixTV")
+          .replace(/\s*\([^)]*\)\s*$/, "")
+          .trim() ||
+        laneLabel[lane] ||
+        "NFlixTV",
+      link: url,
+      type: streamKind(url),
+      quality: bucketForHeight(h),
+      headers: hdrs,
+    };
+    if (subs.length) stream.subtitles = subs;
+    out.push(stream);
+  }
+  return out;
+}
+
+async function resolveCrossFallbacks(
+  providerContext: ProviderContext,
+  kind: string,
+  id: string,
+  season: number | undefined,
+  episode: number | undefined,
+  title: string,
+  year: string,
+  signal: AbortSignal | undefined,
+  withSubtitles?: boolean,
+): Promise<Stream[]> {
+  const settled = await Promise.allSettled([
+    resolveCynevaFallback(providerContext, kind, id, season, episode, signal, withSubtitles),
+    resolveNfFallback(providerContext, kind, id, season, episode, title, year, signal, withSubtitles),
+  ]);
+  const out: Stream[] = [];
+  const seen = new Set<string>();
+  for (const r of settled) {
+    if (r.status !== "fulfilled" || !r.value) continue;
+    for (const s of r.value) {
+      if (!s.link || seen.has(s.link)) continue;
+      seen.add(s.link);
+      out.push(s);
+    }
+  }
+  return fbFilterPlayable(providerContext, out);
+}
+
+/**
+ * Last resort for anime links whose Shikimori->TMDB title mapping failed:
+ * find the title on Cyneva's search API by slug and stream from there.
+ */
+async function resolveCynevaByTitle(
+  providerContext: ProviderContext,
+  slug: string,
+  episode: number | undefined,
+  signal?: AbortSignal,
+  withSubtitles?: boolean,
+): Promise<Stream[]> {
+  const query = slug.replace(/-/g, " ").trim();
+  if (!query) return [];
+  const want = normalizeTitle(query);
+  const j = await fbGetJson(
+    providerContext,
+    `${FB_CYNEVA_API}/api/v1/search?q=${encodeURIComponent(query)}&type=multi&page=1`,
+    { "User-Agent": FB_NF_UA, Referer: "https://cyneva.space/", Accept: "application/json" },
+    signal,
+  );
+  const results: any[] = Array.isArray(j && j.results) ? j.results : [];
+  for (const r of results) {
+    const kind = String(r.mediaType || r.kind || "").toLowerCase();
+    if (kind !== "movie" && kind !== "tv") continue;
+    const names = [r.title, r.name, r.originalTitle, r.originalName];
+    let hit = false;
+    for (const n of names) {
+      if (n && normalizeTitle(String(n)) === want) {
+        hit = true;
+        break;
+      }
+    }
+    if (!hit) continue;
+    const streams = await resolveCynevaFallback(
+      providerContext,
+      kind,
+      String(r.id),
+      1,
+      episode || 1,
+      signal,
+      withSubtitles,
+    );
+    return fbFilterPlayable(providerContext, streams);
+  }
+  return [];
+}
+
 export const getStream = async function ({
   link,
   type,
@@ -377,7 +740,16 @@ export const getStream = async function ({
 
   if (parsed.kind === "anime") {
     const mapped = await resolveAnimeTmdbId(providerContext, parsed.slug, signal);
-    if (!mapped) return [];
+    if (!mapped) {
+      const fb = await resolveCynevaByTitle(
+        providerContext,
+        parsed.slug,
+        parsed.episode,
+        signal,
+        settings.autoSubtitles,
+      );
+      return applySettings(fb, settings);
+    }
     mediaType = mapped.type;
     mediaId = mapped.id;
     if (mediaType === "tv") {
@@ -418,6 +790,20 @@ export const getStream = async function ({
       seen.add(s.link);
       streams.push(s);
     }
+  }
+  if (!streams.length) {
+    const fb = await resolveCrossFallbacks(
+      providerContext,
+      mediaType,
+      mediaId,
+      season,
+      episode,
+      parsed.slug ? parsed.slug.replace(/-/g, " ") : "",
+      "",
+      signal,
+      settings.autoSubtitles,
+    );
+    streams.push(...fb);
   }
   if (!streams.length) return [];
 

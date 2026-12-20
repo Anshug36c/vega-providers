@@ -16,7 +16,7 @@
 //         headers: X-Nflix-Play: 1, X-Nflix-Lease: <token>
 //   Lanes that return direct playable URLs for guests (verified):
 //     elite       -> direct MP4 files (shegu.net signed URLs)
-//     vseaboxv6   -> direct HLS playlists (herewego24.com, per-quality variants)
+//     vseeboxv6   -> direct HLS playlists (herewego24.com, per-quality variants)
 //     tiktok-cdn  -> direct MKV files (R2 URLs)
 //     antova      -> animation-only HLS playlists (herewego24.com anime_dub)
 //   (nflix/gcdn and mint/hakunaymatata CDNs reject direct fetches with
