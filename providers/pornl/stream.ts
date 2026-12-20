@@ -229,26 +229,27 @@ const HOMOGLYPHS: Record<string, string> = {
 };
 
 function b64decode(s: string): string {
-  const pad = (s: string) => s + "=".repeat((4 - (s.length % 4)) % 4);
-  try {
-    const B: any = (globalThis as any).Buffer;
-    if (B) return B.from(pad(s), "base64").toString("utf8");
-  } catch (e) {
-    // fall through
+  // Pure-JS base64 (ASCII output) — no Buffer/atob dependency,
+  // so it behaves identically in every JS runtime.
+  const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const clean = String(s || "").replace(/[^A-Za-z0-9+/=]/g, "");
+  let out = "";
+  let acc = 0;
+  let nbits = 0;
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (ch === "=") break;
+    const v = B64.indexOf(ch);
+    if (v === -1) continue;
+    acc = (acc << 6) | v;
+    nbits += 6;
+    if (nbits >= 8) {
+      nbits -= 8;
+      out += String.fromCharCode((acc >> nbits) & 0xff);
+    }
   }
-  try {
-    const bin = (globalThis as any).atob(pad(s));
-    return decodeURIComponent(
-      String(bin)
-        .split("")
-        .map((c: string) => "%" + ("00" + c.charCodeAt(0).toString(16)).slice(-2))
-        .join(""),
-    );
-  } catch (e) {
-    return "";
-  }
+  return out;
 }
-
 function decodeTubeCorpUrl(obfuscated: string): string {
   let s = String(obfuscated || "");
   for (const k of Object.keys(HOMOGLYPHS)) s = s.split(k).join(HOMOGLYPHS[k]);
@@ -263,50 +264,19 @@ function decodeTubeCorpUrl(obfuscated: string): string {
   return head + "?" + parts.slice(1).join("&");
 }
 
-async function resolveTubeCorp(
+async function tubeCorpFiles(
   providerContext: ProviderContext,
-  embedUrl: string,
+  hostRoot: string,
+  videoId: string,
+  referer: string,
   signal?: AbortSignal,
 ): Promise<Stream[]> {
-  const html = await getText(
-    providerContext,
-    embedUrl,
-    { ...UA_HEADERS, Referer: `${SITE}/` },
-    signal,
-  );
-  if (!html) return [];
-  let hostRoot = "";
-  let videoId = "";
-  try {
-    const ci = html.indexOf("window.constants");
-    if (ci >= 0) {
-      const start = html.indexOf("{", ci);
-      const end = html.indexOf("};", start);
-      if (start >= 0 && end > start) {
-        const constants = JSON.parse(html.slice(start, end + 1));
-        hostRoot = String(constants.host_root || "");
-        videoId = String(constants.query?.video_id || "");
-      }
-    }
-  } catch (e) {
-    // fall through
-  }
-  if (!videoId) {
-    const vm = embedUrl.match(/\/embed\/(\d+)/);
-    if (vm) videoId = vm[1];
-  }
-  if (!hostRoot) {
-    const hm = embedUrl.match(/^https?:\/\/([^/]+)/);
-    hostRoot = hm ? hm[1] : "";
-  }
-  if (!hostRoot || !videoId) return [];
-
   const label = LABEL;
   const apiUrl = `https://${hostRoot}/api/videofile.php?video_id=${encodeURIComponent(videoId)}&lifetime=8640000`;
   const text = await getText(
     providerContext,
     apiUrl,
-    { ...UA_HEADERS, Referer: embedUrl },
+    { ...UA_HEADERS, Referer: referer },
     signal,
   );
   if (!text) return [];
@@ -354,6 +324,56 @@ async function resolveTubeCorp(
   return sortByHeightDesc(out);
 }
 
+async function resolveTubeCorp(
+  providerContext: ProviderContext,
+  embedUrl: string,
+  signal?: AbortSignal,
+): Promise<Stream[]> {
+  // Direct attempt first: host + id are known from the embed URL,
+  // so no embed-page scrape is needed on the happy path.
+  const hm = embedUrl.match(/^https?:\/\/([^/]+)/);
+  const vm = embedUrl.match(/\/embed\/(\d+)/);
+  if (hm && vm) {
+    const direct = await tubeCorpFiles(
+      providerContext,
+      hm[1],
+      vm[1],
+      embedUrl,
+      signal,
+    ).catch(() => [] as Stream[]);
+    if (direct.length) return direct;
+  }
+
+  // Fallback: scrape embed page window.constants for host + id.
+  const html = await getText(
+    providerContext,
+    embedUrl,
+    { ...UA_HEADERS, Referer: `${SITE}/` },
+    signal,
+  );
+  if (!html) return [];
+  let hostRoot = "";
+  let videoId = "";
+  try {
+    let ci = html.indexOf("window.constants =");
+    if (ci === -1) ci = html.indexOf("window.constants");
+    if (ci >= 0) {
+      const start = html.indexOf("{", ci);
+      const end = html.indexOf("};", start);
+      if (start >= 0 && end > start) {
+        const constants = JSON.parse(html.slice(start, end + 1));
+        hostRoot = String(constants.host_root || "");
+        videoId = String(constants.query?.video_id || "");
+      }
+    }
+  } catch (e) {
+    // fall through to URL-derived host/id
+  }
+  if (!videoId && vm) videoId = vm[1];
+  if (!hostRoot && hm) hostRoot = hm[1];
+  if (!hostRoot || !videoId) return [];
+  return tubeCorpFiles(providerContext, hostRoot, videoId, embedUrl, signal);
+}
 export const getStream = async function ({
   link,
   signal,
