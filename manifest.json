@@ -29,8 +29,17 @@
   {
     "display_name": "Racz",
     "value": "racz",
-    "version": "1.0",
+    "version": "1.1",
     "icon": "https://www.racz.to/favicon.ico",
+    "type": "global",
+    "hasSettings": true,
+    "disabled": false
+  },
+  {
+    "display_name": "1Flow",
+    "value": "oneflow",
+    "version": "1.0",
+    "icon": "https://www.1flow.st/favicon.ico",
     "type": "global",
     "hasSettings": true,
     "disabled": false

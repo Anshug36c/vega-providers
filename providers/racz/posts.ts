@@ -160,7 +160,11 @@ export const getPosts = async function ({
       discover(providerContext, "movie", page, [["with_genres", ids.movie]], signal).catch(() => [] as TmdbItem[]),
       discover(providerContext, "tv", page, [["with_genres", ids.tv]], signal).catch(() => [] as TmdbItem[]),
     ]);
-    return toPosts(interleave(movies, shows));
+    // Discover results carry no media_type; tag sources so TV items link
+    // as TV instead of defaulting to movie.
+    const tag = (items: TmdbItem[], t: string) =>
+      items.map((it) => (it.media_type === "movie" || it.media_type === "tv" ? it : { ...it, media_type: t }));
+    return toPosts(interleave(tag(movies, "movie"), tag(shows, "tv")));
   }
 
   const { type, extra } = parseDiscoverFilter(f);
