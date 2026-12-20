@@ -70,5 +70,14 @@
     "type": "global",
     "hasSettings": true,
     "disabled": false
+  },
+  {
+    "display_name": "Cno.to",
+    "value": "cno",
+    "version": "1.0",
+    "icon": "https://cno.to/favicon.svg",
+    "type": "global",
+    "hasSettings": true,
+    "disabled": false
   }
 ]
