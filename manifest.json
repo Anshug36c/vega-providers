@@ -43,5 +43,14 @@
     "type": "global",
     "hasSettings": true,
     "disabled": false
+  },
+  {
+    "display_name": "Kinora",
+    "value": "kinora",
+    "version": "1.0",
+    "icon": "https://kinora.lol/favicon.ico",
+    "type": "global",
+    "hasSettings": true,
+    "disabled": false
   }
 ]
