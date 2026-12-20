@@ -16,5 +16,14 @@
     "type": "global",
     "hasSettings": true,
     "disabled": false
+  },
+  {
+    "display_name": "ArrowTV",
+    "value": "arrowtv",
+    "version": "1.0",
+    "icon": "https://arrowtv.net/favicon.ico",
+    "type": "global",
+    "hasSettings": true,
+    "disabled": false
   }
 ]
