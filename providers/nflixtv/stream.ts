@@ -95,6 +95,12 @@ async function resolveStreams(
   signal?: AbortSignal,
   withSubtitles?: boolean,
 ): Promise<Stream[]> {
+  // Subtitles depend only on the parsed link — fetch them while the
+  // lanes resolve instead of after.
+  const subsPromise: Promise<TextTracks> =
+    withSubtitles !== false
+      ? fetchSubtitles(providerContext, parsed, signal).catch(() => [] as TextTracks)
+      : Promise.resolve([] as TextTracks);
   // Fetch every verified lane in parallel; lanes fail independently.
   // If a whole round comes back empty (e.g. the app HTTP stack mangled a
   // header the fleet front insists on), retry with the next header shape.
@@ -147,17 +153,17 @@ async function resolveStreams(
       withSubtitles,
     );
   }
-  if (withSubtitles !== false) {
-    const subs = await fetchSubtitles(providerContext, parsed, signal);
-    if (subs.length) {
-      for (const s of streams) s.subtitles = subs;
-    }
-  }
   // Probe-filter the primary lanes too: dead links (e.g. Elite 410s)
   // must not come back as the first server. Fail-open probes keep
   // slow-but-alive streams; only clear failures are dropped.
   const playable = await fbFilterPlayable(providerContext, streams);
-  if (playable.length) return playable;
+  if (playable.length) {
+    const subs = await subsPromise;
+    if (subs.length) {
+      for (const s of playable) s.subtitles = subs;
+    }
+    return playable;
+  }
   return resolveCrossFallbacks(
     providerContext,
     parsed.kind,
@@ -293,10 +299,44 @@ async function fbFilterPlayable(
 ): Promise<Stream[]> {
   if (!streams.length) return streams;
   const probeCount = Math.min(streams.length, 6);
-  const verdicts = await Promise.all(
-    streams.slice(0, probeCount).map((s) => fbProbeOk(providerContext, s)),
-  );
-  return streams.filter((_, i) => i >= probeCount || verdicts[i]);
+  const verdicts: Array<boolean | undefined> = new Array(probeCount).fill(undefined);
+  let done = 0;
+  await new Promise<void>((resolve) => {
+    let finished = false;
+    const finish = () => {
+      if (!finished) {
+        finished = true;
+        resolve();
+      }
+    };
+    streams.slice(0, probeCount).forEach((s, i) => {
+      fbProbeOk(providerContext, s).then(
+        (ok) => {
+          verdicts[i] = ok;
+          done++;
+          if (done >= probeCount) return finish();
+          // Early exit: once the first surviving stream is verified
+          // and at least one further verdict is in, stop waiting on
+          // slow probes (undecided streams stay, unprobed).
+          let firstOk = -1;
+          for (let j = 0; j < probeCount; j++) {
+            if (verdicts[j] === undefined) break;
+            if (verdicts[j]) {
+              firstOk = j;
+              break;
+            }
+          }
+          if (firstOk >= 0 && done >= Math.min(probeCount, firstOk + 2)) finish();
+        },
+        () => {
+          verdicts[i] = true;
+          done++;
+          if (done >= probeCount) finish();
+        },
+      );
+    });
+  });
+  return streams.filter((_, i) => i >= probeCount || verdicts[i] !== false);
 }
 
 async function resolveCynevaFallback(
@@ -672,18 +712,20 @@ async function fbValidateSubtitles(
       if (g) g.push(s);
       else groups.set(key, [s]);
     }
-    for (const group of groups.values()) {
-      const cleaned = await fbCleanSubList(
-        providerContext,
-        group[0].subtitles as TextTracks,
-        signal,
-        group[0].headers,
-      );
-      for (const s of group) {
-        if (cleaned.length) s.subtitles = cleaned;
-        else delete s.subtitles;
-      }
-    }
+    await Promise.all(
+      Array.from(groups.values()).map(async (group) => {
+        const cleaned = await fbCleanSubList(
+          providerContext,
+          group[0].subtitles as TextTracks,
+          signal,
+          group[0].headers,
+        );
+        for (const s of group) {
+          if (cleaned.length) s.subtitles = cleaned;
+          else delete s.subtitles;
+        }
+      }),
+    );
   } catch (e) {
     // fail-open: return streams untouched
   }

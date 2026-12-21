@@ -250,6 +250,7 @@ interface LeaseEntry {
 }
 
 const leaseCache = new Map<string, LeaseEntry>();
+const leaseInflight = new Map<string, Promise<string>>();
 
 export async function getLease(
   providerContext: ProviderContext,
@@ -261,25 +262,46 @@ export async function getLease(
   // Keyed by header variant too: if the fleet binds a lease to the shape
   // of the minting request, each retry round needs its own token.
   const cacheKey = `${variant}:${tid}`;
-  const cached = leaseCache.get(cacheKey);
-  if (!forceRenew && cached && cached.expMs - Date.now() > 60000) {
-    return cached.token;
+  const entryCached = leaseCache.get(cacheKey);
+  if (!forceRenew && entryCached && entryCached.expMs - Date.now() > 60000) {
+    return entryCached.token;
   }
-  const j = await fetchJsonUrl(
-    providerContext,
-    buildUrl(`${BASE}/api/play-lease`, [["id", tid]]),
-    playHeaders(providerContext, variant),
-    signal,
-  );
-  const token = String((j && j.token) || "");
-  if (!token) throw new Error("NFlixTV: empty play lease");
-  let expMs = (Number(j && j.exp) || 0) * 1000;
-  if (!expMs) {
-    const first = parseInt(token.split(".")[0], 10);
-    expMs = isNaN(first) ? Date.now() + 5 * 60 * 1000 : first * 1000;
+  // Coalesce concurrent mints: all four lanes start together on a cold
+  // cache, and minting four leases at once invites throttling. Join an
+  // in-flight fetch; a force-renew caller accepts its result only if
+  // the cache actually changed underneath it.
+  const inflight = leaseInflight.get(cacheKey);
+  if (inflight) {
+    try {
+      await inflight;
+    } catch {}
+    const now = leaseCache.get(cacheKey);
+    if (now && now !== entryCached) return now.token;
+    if (!forceRenew && now && now.expMs - Date.now() > 60000) return now.token;
   }
-  leaseCache.set(cacheKey, { token, expMs });
-  return token;
+  const p = (async (): Promise<string> => {
+    const j = await fetchJsonUrl(
+      providerContext,
+      buildUrl(`${BASE}/api/play-lease`, [["id", tid]]),
+      playHeaders(providerContext, variant),
+      signal,
+    );
+    const token = String((j && j.token) || "");
+    if (!token) throw new Error("NFlixTV: empty play lease");
+    let expMs = (Number(j && j.exp) || 0) * 1000;
+    if (!expMs) {
+      const first = parseInt(token.split(".")[0], 10);
+      expMs = isNaN(first) ? Date.now() + 5 * 60 * 1000 : first * 1000;
+    }
+    leaseCache.set(cacheKey, { token, expMs });
+    return token;
+  })();
+  leaseInflight.set(cacheKey, p);
+  try {
+    return await p;
+  } finally {
+    if (leaseInflight.get(cacheKey) === p) leaseInflight.delete(cacheKey);
+  }
 }
 
 export interface NfParsedLink {
