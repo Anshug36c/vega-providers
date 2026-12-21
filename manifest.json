@@ -11,7 +11,7 @@
   {
     "display_name": "ArrowTV",
     "value": "arrowtv",
-    "version": "1.5",
+    "version": "1.6",
     "icon": "https://arrowtv.net/favicon.ico",
     "type": "global",
     "hasSettings": true,
