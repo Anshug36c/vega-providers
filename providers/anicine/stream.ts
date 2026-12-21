@@ -751,6 +751,141 @@ async function resolveCynevaByTitle(
   return [];
 }
 
+
+// ---------------------------------------------------------------------------
+// Subtitle hardening: fleet lanes attach every subtitle track the source
+// offers — often 60+ tracks with the same language listed twice (code and
+// name forms) and some dead (proxy 5xx / error JSON served as .vtt).
+// Dead or mislabeled tracks can break playback in-app, so before streams
+// are returned we dedupe tracks by language (English first, capped),
+// probe each survivor, drop dead ones, and correct the declared MIME
+// type from the actual payload sniff. Fail-open: any unexpected error
+// leaves the original tracks untouched.
+// ---------------------------------------------------------------------------
+
+const FB_SUB_LANG_CODES: Record<string, string> = {
+  en: "english", eng: "english", ar: "arabic", ara: "arabic", bg: "bulgarian",
+  bs: "bosnian", cs: "czech", da: "danish", de: "german", el: "greek",
+  es: "spanish", spa: "spanish", fa: "persian", fi: "finnish", fr: "french",
+  fra: "french", he: "hebrew", hi: "hindi", hin: "hindi", hr: "croatian",
+  hu: "hungarian", id: "indonesian", it: "italian", ja: "japanese",
+  ko: "korean", lt: "lithuanian", lv: "latvian", nl: "dutch", no: "norwegian",
+  nb: "norwegian", nn: "norwegian", pl: "polish", pt: "portuguese",
+  ro: "romanian", ru: "russian", sk: "slovak", sl: "slovenian",
+  sv: "swedish", th: "thai", tr: "turkish", uk: "ukrainian", vi: "vietnamese",
+  zh: "chinese", et: "estonian", mk: "macedonian", ms: "malay",
+  ta: "tamil", tam: "tamil", te: "telugu", tel: "telugu", bn: "bengali",
+  ben: "bengali", mr: "marathi", mar: "marathi", ml: "malayalam",
+  mal: "malayalam", kn: "kannada", kan: "kannada", pa: "punjabi",
+  pan: "punjabi", ur: "urdu", urd: "urdu",
+};
+
+function fbSubLangKey(name: string): string {
+  const raw = String(name || "").trim().toLowerCase();
+  if (FB_SUB_LANG_CODES[raw]) return FB_SUB_LANG_CODES[raw];
+  return raw.replace(/\s*\(.*\)$/, "").trim();
+}
+
+function fbSniffSubType(body: string): string {
+  const b = String(body || "").replace(/^\uFEFF/, "").trimStart();
+  if (!b) return "bad";
+  if (b.indexOf("WEBVTT") === 0) return "text/vtt";
+  if (/^\d+\s*\r?\n\d{2}:\d{2}:\d{2}/.test(b.slice(0, 40))) return "application/x-subrip";
+  if (b.indexOf("<?xml") === 0 || b.indexOf("<tt") === 0) return "application/ttml+xml";
+  if (/^<!doctype|^<html/i.test(b.slice(0, 30)) || b.charAt(0) === "{" || b.charAt(0) === "[") return "bad";
+  return "unknown";
+}
+
+async function fbCleanSubList(
+  providerContext: ProviderContext,
+  subs: TextTracks,
+  signal?: AbortSignal,
+  headers?: any,
+): Promise<TextTracks> {
+  const byKey = new Map<string, TextTracks[number]>();
+  for (const t of subs) {
+    const key = fbSubLangKey(t.title || t.language);
+    if (!key || byKey.has(key)) continue;
+    byKey.set(key, t);
+  }
+  let list = Array.from(byKey.values());
+  list.sort((a, b) => {
+    const ea = fbSubLangKey(a.title || a.language) === "english" ? 0 : 1;
+    const eb = fbSubLangKey(b.title || b.language) === "english" ? 0 : 1;
+    return ea - eb;
+  });
+  list = list.slice(0, 15);
+
+  const checked = await Promise.all(
+    list.map(async (t) => {
+      try {
+        const res: any = await providerContext.axios.get(t.uri, {
+          headers: { ...(headers || {}), Range: "bytes=0-2047" },
+          responseType: "text",
+          validateStatus: () => true,
+          timeout: 6000,
+          maxRedirects: 5,
+          signal,
+        });
+        const body = typeof res.data === "string" ? res.data : "";
+        const status = Number(res.status);
+        const sniff = fbSniffSubType(body);
+        if (status >= 400 || sniff === "bad" || !body.trim()) return { track: null, threw: false };
+        const track: TextTracks[number] =
+          sniff !== "unknown" && sniff !== t.type
+            ? { ...t, type: sniff as TextTracks[number]["type"] }
+            : t;
+        return { track, threw: false };
+      } catch (e) {
+        return { track: t, threw: true };
+      }
+    }),
+  );
+  const good = checked
+    .filter((c) => c.track)
+    .map((c) => c.track as TextTracks[number]);
+  const threwCount = checked.filter((c) => c.threw).length;
+  if (good.length) return good;
+  // Every probe failed: if they all threw (network/probe infra), fail
+  // open with the deduped list; if servers answered with errors, the
+  // tracks are genuinely dead — drop them all.
+  return threwCount === list.length ? list : [];
+}
+
+async function fbValidateSubtitles(
+  providerContext: ProviderContext,
+  streams: Stream[],
+  signal?: AbortSignal,
+): Promise<Stream[]> {
+  try {
+    if (!streams.length) return streams;
+    const groups = new Map<string, Stream[]>();
+    for (const s of streams) {
+      const subs = s.subtitles;
+      if (!subs || !subs.length) continue;
+      const key = `${subs[0].uri}|${subs[subs.length - 1].uri}|${subs.length}`;
+      const g = groups.get(key);
+      if (g) g.push(s);
+      else groups.set(key, [s]);
+    }
+    for (const group of groups.values()) {
+      const cleaned = await fbCleanSubList(
+        providerContext,
+        group[0].subtitles as TextTracks,
+        signal,
+        group[0].headers,
+      );
+      for (const s of group) {
+        if (cleaned.length) s.subtitles = cleaned;
+        else delete s.subtitles;
+      }
+    }
+  } catch (e) {
+    // fail-open: return streams untouched
+  }
+  return streams;
+}
+
 export const getStream = async function ({
   link,
   type,
@@ -783,7 +918,7 @@ export const getStream = async function ({
         signal,
         settings.autoSubtitles,
       );
-      return applySettings(fb, settings);
+      return fbValidateSubtitles(providerContext, applySettings(fb, settings), signal);
     }
     mediaType = mapped.type;
     mediaId = mapped.id;
@@ -852,5 +987,5 @@ export const getStream = async function ({
     ordered = direct.concat(adaptive);
   }
 
-  return applySettings(ordered, settings);
+  return fbValidateSubtitles(providerContext, applySettings(ordered, settings), signal);
 };
