@@ -74,7 +74,7 @@
   {
     "display_name": "Cno.to",
     "value": "cno",
-    "version": "1.1",
+    "version": "1.2",
     "icon": "https://cno.to/favicon.svg",
     "type": "global",
     "hasSettings": true,
