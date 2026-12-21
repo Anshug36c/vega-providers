@@ -71,13 +71,27 @@ export async function apiGetJson(
   signal?: AbortSignal,
   timeoutMs = 30000,
 ): Promise<any> {
-  const res: any = await providerContext.axios.get(buildUrl(path, params), {
-    headers: apiHeaders(providerContext),
-    signal,
-    timeout: timeoutMs,
-    validateStatus: () => true,
-  });
-  return parseJsonData(res && res.data);
+  // One retry on transient failures: the catalog API intermittently
+  // 504s (popular-movie especially) and resets under burst load.
+  let last: any = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res: any = await providerContext.axios.get(buildUrl(path, params), {
+        headers: apiHeaders(providerContext),
+        signal,
+        timeout: timeoutMs,
+        validateStatus: () => true,
+      });
+      last = parseJsonData(res && res.data);
+      if (Number(res && res.status) < 500) return last;
+    } catch (e) {
+      last = null;
+    }
+    if (attempt === 0) {
+      await new Promise((r) => setTimeout(r, 700));
+    }
+  }
+  return last;
 }
 
 export async function apiPostJson(
