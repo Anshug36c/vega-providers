@@ -151,5 +151,14 @@
     "type": "global",
     "hasSettings": true,
     "disabled": false
+  },
+  {
+    "display_name": "Mapple",
+    "value": "mapple",
+    "version": "1.0",
+    "icon": "https://cdn.jsdelivr.net/gh/Anshug36c/vega-providers@main/providers/mapple/icon.svg",
+    "type": "global",
+    "hasSettings": true,
+    "disabled": false
   }
 ]
