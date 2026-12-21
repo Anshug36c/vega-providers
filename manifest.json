@@ -47,7 +47,7 @@
   {
     "display_name": "Stellar",
     "value": "stellar",
-    "version": "1.3",
+    "version": "1.4",
     "icon": "https://cdn.jsdelivr.net/gh/Anshug36c/vega-providers@main/providers/stellar/icon.svg",
     "type": "global",
     "hasSettings": true,
