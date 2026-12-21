@@ -261,10 +261,44 @@ async function fbFilterPlayable(
 ): Promise<Stream[]> {
   if (!streams.length) return streams;
   const probeCount = Math.min(streams.length, 6);
-  const verdicts = await Promise.all(
-    streams.slice(0, probeCount).map((s) => fbProbeOk(providerContext, s)),
-  );
-  return streams.filter((_, i) => i >= probeCount || verdicts[i]);
+  const verdicts: Array<boolean | undefined> = new Array(probeCount).fill(undefined);
+  let done = 0;
+  await new Promise<void>((resolve) => {
+    let finished = false;
+    const finish = () => {
+      if (!finished) {
+        finished = true;
+        resolve();
+      }
+    };
+    streams.slice(0, probeCount).forEach((s, i) => {
+      fbProbeOk(providerContext, s).then(
+        (ok) => {
+          verdicts[i] = ok;
+          done++;
+          if (done >= probeCount) return finish();
+          // Early exit: once the first surviving stream is verified
+          // and at least one further verdict is in, stop waiting on
+          // slow probes (undecided streams stay, unprobed).
+          let firstOk = -1;
+          for (let j = 0; j < probeCount; j++) {
+            if (verdicts[j] === undefined) break;
+            if (verdicts[j]) {
+              firstOk = j;
+              break;
+            }
+          }
+          if (firstOk >= 0 && done >= Math.min(probeCount, firstOk + 2)) finish();
+        },
+        () => {
+          verdicts[i] = true;
+          done++;
+          if (done >= probeCount) finish();
+        },
+      );
+    });
+  });
+  return streams.filter((_, i) => i >= probeCount || verdicts[i] !== false);
 }
 
 // ---------------------------------------------------------------------------
@@ -377,50 +411,70 @@ async function resolveHanimePrimary(
 ): Promise<Stream[]> {
   const sources: any[] = Array.isArray(videoProps?.video?.sources) ? videoProps.video.sources : [];
   if (!sources.length) return [];
+  const picked = sources.slice(0, 4);
+  // Resolve sources concurrently: embed sources walk props ->
+  // master-expansion, which used to run strictly sequentially
+  // (up to 4 sources x 2 serial fetches). Merge in source order.
+  const perSource: Array<Stream[] | undefined> = picked.map(() => undefined);
+  const tracked = picked.map(async (src: any, i: number) => {
+    const acc: Stream[] = [];
+    try {
+      if (!src || typeof src !== "object") return;
+      const rawUrl = String(src.url || "");
+      if (!rawUrl) return;
+      const url = absUrl(rawUrl);
+      const label = String(src.label || "Hanime").trim() || "Hanime";
+      const stype = String(src.type || "").toLowerCase();
+      const isEmbed =
+        stype === "iframe" || /vimbed/i.test(url) || /\/e\/[A-Za-z0-9_\-]+$/.test(url);
+      if (isEmbed) {
+        const emb = await hmFetchEmbedProps(providerContext, url, signal);
+        const ev = emb?.video || {};
+        const master = absUrl(String(ev.stream_url || ""));
+        if (!master) return;
+        const headers: Record<string, string> = { "User-Agent": FB_NF_UA, Referer: url };
+        const expanded = await hmExpandMaster(providerContext, master, label, headers, signal);
+        const subs: TextTracks = [];
+        if (withSubtitles !== false && Array.isArray(ev.subtitles)) {
+          for (const s of ev.subtitles) {
+            const surl = absUrl(String((s && s.url) || ""));
+            if (!surl) continue;
+            const name = String((s && s.label) || "").trim() || "Subtitle";
+            subs.push({ title: name, language: name, type: "text/vtt", uri: surl });
+          }
+        }
+        for (const s2 of expanded) {
+          if (!s2.link) continue;
+          if (subs.length) s2.subtitles = subs;
+          acc.push(s2);
+        }
+      } else {
+        const h = fbQualityHeight(src.quality) || fbHeightFromUrl(url);
+        acc.push({
+          server: label,
+          link: url,
+          type: fbTypeFromHint(url, stype === "hls" ? "hls" : src.quality),
+          quality: bucketForHeight(h),
+          headers: { "User-Agent": FB_NF_UA, Referer: `${SITE}/` },
+        });
+      }
+    } catch (e) {
+      // one bad source must not sink the rest
+    }
+    perSource[i] = acc;
+  });
+  // Soft deadline: a hung embed (props/master at 15-20s timeouts)
+  // must not hold the call hostage; getStream retries once, then
+  // falls back to the search fleet.
+  await Promise.race([Promise.all(tracked), new Promise((r) => setTimeout(r, 15000))]);
   const out: Stream[] = [];
   const seen = new Set<string>();
-  for (const src of sources.slice(0, 4)) {
-    if (!src || typeof src !== "object") continue;
-    const rawUrl = String(src.url || "");
-    if (!rawUrl) continue;
-    const url = absUrl(rawUrl);
-    const label = String(src.label || "Hanime").trim() || "Hanime";
-    const stype = String(src.type || "").toLowerCase();
-    const isEmbed =
-      stype === "iframe" || /vimbed/i.test(url) || /\/e\/[A-Za-z0-9_\-]+$/.test(url);
-    if (isEmbed) {
-      const emb = await hmFetchEmbedProps(providerContext, url, signal);
-      const ev = emb?.video || {};
-      const master = absUrl(String(ev.stream_url || ""));
-      if (!master) continue;
-      const headers: Record<string, string> = { "User-Agent": FB_NF_UA, Referer: url };
-      const expanded = await hmExpandMaster(providerContext, master, label, headers, signal);
-      const subs: TextTracks = [];
-      if (withSubtitles !== false && Array.isArray(ev.subtitles)) {
-        for (const s of ev.subtitles) {
-          const surl = absUrl(String((s && s.url) || ""));
-          if (!surl) continue;
-          const name = String((s && s.label) || "").trim() || "Subtitle";
-          subs.push({ title: name, language: name, type: "text/vtt", uri: surl });
-        }
-      }
-      for (const s2 of expanded) {
-        if (!s2.link || seen.has(s2.link)) continue;
-        seen.add(s2.link);
-        if (subs.length) s2.subtitles = subs;
-        out.push(s2);
-      }
-    } else {
-      if (seen.has(url)) continue;
-      seen.add(url);
-      const h = fbQualityHeight(src.quality) || fbHeightFromUrl(url);
-      out.push({
-        server: label,
-        link: url,
-        type: fbTypeFromHint(url, stype === "hls" ? "hls" : src.quality),
-        quality: bucketForHeight(h),
-        headers: { "User-Agent": FB_NF_UA, Referer: `${SITE}/` },
-      });
+  for (const acc of perSource) {
+    if (!acc) continue;
+    for (const s2 of acc) {
+      if (!s2.link || seen.has(s2.link)) continue;
+      seen.add(s2.link);
+      out.push(s2);
     }
   }
   return out;
@@ -568,26 +622,30 @@ async function resolveNfFallback(
     Accept: "application/json",
     Referer: `${FB_NFLIX_BASE}/rift-player/player-shell.html`,
   };
-  if (!title) {
-    try {
-      const meta = await fbGetJson(
-        providerContext,
-        `${FB_NFLIX_BASE}/api/tmdb/${kind}/${encodeURIComponent(id)}`,
-        baseH,
-        signal,
-      );
-      const nm = meta && (meta.name || meta.title);
-      if (nm) title = String(nm);
-      const yr = meta && (meta.first_air_date || meta.release_date);
-      if (!year && yr) year = String(yr).slice(0, 4);
-    } catch {}
+  // Title lookup and lease are independent round trips — fetch both
+  // in parallel instead of serially.
+  const [meta, lease] = await Promise.all([
+    title
+      ? Promise.resolve<any>(null)
+      : fbGetJson(
+          providerContext,
+          `${FB_NFLIX_BASE}/api/tmdb/${kind}/${encodeURIComponent(id)}`,
+          baseH,
+          signal,
+        ).catch(() => null),
+    fbGetJson(
+      providerContext,
+      `${FB_NFLIX_BASE}/api/play-lease?id=${encodeURIComponent(id)}`,
+      baseH,
+      signal,
+    ).catch(() => null),
+  ]);
+  if (!title && meta) {
+    const nm = meta.name || meta.title;
+    if (nm) title = String(nm);
+    const yr = meta.first_air_date || meta.release_date;
+    if (!year && yr) year = String(yr).slice(0, 4);
   }
-  const lease = await fbGetJson(
-    providerContext,
-    `${FB_NFLIX_BASE}/api/play-lease?id=${encodeURIComponent(id)}`,
-    baseH,
-    signal,
-  );
   const token = String((lease && lease.token) || "");
   if (!token) return [];
   const headers = { ...baseH, "X-Nflix-Play": "1", "X-Nflix-Lease": token };
@@ -597,6 +655,37 @@ async function resolveNfFallback(
     "tiktok-cdn": "TikTok CDN",
     antova: "Animie",
   };
+  // Subtitles depend only on kind/id/season/episode — fetch them
+  // while the lanes resolve instead of after.
+  const subsPromise: Promise<TextTracks> = (async () => {
+    if (withSubtitles === false) return [];
+    try {
+      const sp =
+        kind === "tv"
+          ? `/v1/tv/${id}/${season || 1}/${episode || 1}`
+          : `/v1/movie/${id}`;
+      const sj = await fbGetJson(
+        providerContext,
+        `${FB_NFLIX_SUBS}${sp}`,
+        { "User-Agent": FB_NF_UA, Referer: `${FB_NFLIX_BASE}/`, Accept: "application/json" },
+        signal,
+      );
+      const acc: TextTracks = [];
+      if (Array.isArray(sj)) {
+        const seen = new Set<string>();
+        for (const s of sj) {
+          const f = String((s && s.file) || "");
+          const label = String((s && s.label) || "").trim();
+          if (!f || !label || seen.has(f)) continue;
+          seen.add(f);
+          acc.push({ title: label, language: label, type: "text/vtt", uri: f });
+        }
+      }
+      return acc;
+    } catch {
+      return [];
+    }
+  })();
   const results = await Promise.allSettled(
     Object.keys(laneLabel).map(async (lane) => {
       const params: Array<[string, string]> = [
@@ -633,29 +722,7 @@ async function resolveNfFallback(
     if (r.status === "fulfilled" && r.value) raw.push(...r.value);
   }
   if (!raw.length) return [];
-  let subs: TextTracks = [];
-  if (withSubtitles !== false) {
-    const sp =
-      kind === "tv"
-        ? `/v1/tv/${id}/${season || 1}/${episode || 1}`
-        : `/v1/movie/${id}`;
-    const sj = await fbGetJson(
-      providerContext,
-      `${FB_NFLIX_SUBS}${sp}`,
-      { "User-Agent": FB_NF_UA, Referer: `${FB_NFLIX_BASE}/`, Accept: "application/json" },
-      signal,
-    );
-    if (Array.isArray(sj)) {
-      const seen = new Set<string>();
-      for (const s of sj) {
-        const f = String((s && s.file) || "");
-        const label = String((s && s.label) || "").trim();
-        if (!f || !label || seen.has(f)) continue;
-        seen.add(f);
-        subs.push({ title: label, language: label, type: "text/vtt", uri: f });
-      }
-    }
-  }
+  const subs = await subsPromise;
   const out: Stream[] = [];
   const seen = new Set<string>();
   for (const { lane, s } of raw) {
@@ -833,18 +900,20 @@ async function fbValidateSubtitles(
       if (g) g.push(s);
       else groups.set(key, [s]);
     }
-    for (const group of groups.values()) {
-      const cleaned = await fbCleanSubList(
-        providerContext,
-        group[0].subtitles as TextTracks,
-        signal,
-        group[0].headers,
-      );
-      for (const s of group) {
-        if (cleaned.length) s.subtitles = cleaned;
-        else delete s.subtitles;
-      }
-    }
+    await Promise.all(
+      Array.from(groups.values()).map(async (group) => {
+        const cleaned = await fbCleanSubList(
+          providerContext,
+          group[0].subtitles as TextTracks,
+          signal,
+          group[0].headers,
+        );
+        for (const s of group) {
+          if (cleaned.length) s.subtitles = cleaned;
+          else delete s.subtitles;
+        }
+      }),
+    );
   } catch (e) {
     // fail-open: return streams untouched
   }
