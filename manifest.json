@@ -83,7 +83,7 @@
   {
     "display_name": "TungTube",
     "value": "tung",
-    "version": "1.1",
+    "version": "1.2",
     "icon": "https://cdn.jsdelivr.net/gh/Anshug36c/vega-providers@main/providers/tung/icon.svg",
     "type": "global",
     "hasSettings": true,

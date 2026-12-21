@@ -145,6 +145,7 @@ export async function fetchJsonUrl(
 // ---------------------------------------------------------------------------
 
 let passCache: { cookie: string; at: number } | null = null;
+let passInflight: Promise<string> | null = null;
 
 export async function getPassCookie(
   providerContext: ProviderContext,
@@ -155,30 +156,57 @@ export async function getPassCookie(
   if (!force && passCache && passCache.cookie && now - passCache.at < 20 * 864e5) {
     return passCache.cookie;
   }
-  try {
-    const res = await providerContext.axios.get(`${API}/pass`, {
-      headers: {
-        ...apiHeaders(providerContext),
-        "Cache-Control": "no-store",
-      },
-      signal,
-      timeout: 15000,
-      responseType: "text",
-      validateStatus: () => true,
-    });
-    const sc: any = (res as any)?.headers?.["set-cookie"];
-    const list: string[] = Array.isArray(sc) ? sc : sc ? [String(sc)] : [];
-    for (const c of list) {
-      const m = String(c).match(/tt_bp=[^;]+/);
-      if (m) {
-        passCache = { cookie: m[0], at: now };
-        return m[0];
-      }
+  // Coalesce concurrent mints (the five /play posts all ask at once on
+  // a cold cache). A force-renew caller accepts the in-flight result
+  // only if it actually refreshed the cache while we waited.
+  const entryAt = passCache ? passCache.at : 0;
+  if (passInflight) {
+    try {
+      await passInflight;
+    } catch {}
+    if (passCache && passCache.cookie && passCache.at !== entryAt) {
+      return passCache.cookie;
     }
-  } catch (e) {
-    // fall through to the cached value / empty
+    if (!force && passCache && passCache.cookie && Date.now() - passCache.at < 20 * 864e5) {
+      return passCache.cookie;
+    }
+    if (passInflight) {
+      // Another caller minted meanwhile and cleared/replaced it; if
+      // still in flight after our await, fall through and mint.
+    }
   }
-  return passCache ? passCache.cookie : "";
+  const p = (async (): Promise<string> => {
+    try {
+      const res = await providerContext.axios.get(`${API}/pass`, {
+        headers: {
+          ...apiHeaders(providerContext),
+          "Cache-Control": "no-store",
+        },
+        signal,
+        timeout: 15000,
+        responseType: "text",
+        validateStatus: () => true,
+      });
+      const sc: any = (res as any)?.headers?.["set-cookie"];
+      const list: string[] = Array.isArray(sc) ? sc : sc ? [String(sc)] : [];
+      for (const c of list) {
+        const m = String(c).match(/tt_bp=[^;]+/);
+        if (m) {
+          passCache = { cookie: m[0], at: Date.now() };
+          return m[0];
+        }
+      }
+    } catch (e) {
+      // fall through to the cached value / empty
+    }
+    return passCache ? passCache.cookie : "";
+  })();
+  passInflight = p;
+  try {
+    return await p;
+  } finally {
+    if (passInflight === p) passInflight = null;
+  }
 }
 
 export function passHeaders(
