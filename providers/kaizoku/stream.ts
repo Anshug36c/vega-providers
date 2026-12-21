@@ -174,7 +174,7 @@ async function resolveMovies(
         `/api/streams/movies/sources/${encodeURIComponent(id)}/resolve?sourceResponse=json`,
         body,
         signal,
-        90000,
+        30000,
       );
     } catch (e) {
       j = null;
@@ -205,7 +205,7 @@ async function resolveAnime(
       `/api/streams/anime/sources/${encodeURIComponent(slug)}/resolve?sourceResponse=json`,
       { episode, audio },
       signal,
-      90000,
+      30000,
     );
   } catch (e) {
     j = null;
@@ -241,7 +241,9 @@ async function probeOk(
     const status = Number(res.status);
     return status >= 200 && status < 400;
   } catch (e) {
-    return false;
+    // Network/timeout: unknown, keep the stream (definitive HTTP
+    // failures above still drop it).
+    return true;
   }
 }
 
@@ -253,13 +255,47 @@ async function probeFilter(
   if (streams.length <= 1) return streams;
   const head = streams.slice(0, 6);
   const tail = streams.slice(6);
-  const checked = await Promise.all(
-    head.map((s) => probeOk(providerContext, s, signal).then((ok) => (ok ? s : null))),
-  );
-  const good = checked.filter((s): s is Stream => !!s);
-  // Fail-open: if every probe failed (network/probe issues), keep the
-  // original order rather than returning nothing.
-  return good.length ? [...good, ...tail] : streams;
+  const verdicts: Array<boolean | undefined> = new Array(head.length).fill(undefined);
+  let done = 0;
+  await new Promise<void>((resolve) => {
+    let finished = false;
+    const finish = () => {
+      if (!finished) {
+        finished = true;
+        resolve();
+      }
+    };
+    head.forEach((s, i) => {
+      probeOk(providerContext, s, signal).then(
+        (ok) => {
+          verdicts[i] = ok;
+          done++;
+          if (done >= head.length) return finish();
+          // Early exit: once the first surviving stream is verified
+          // and at least one further verdict is in, stop waiting on
+          // slow probes (undecided streams stay, unprobed).
+          let firstOk = -1;
+          for (let j = 0; j < head.length; j++) {
+            if (verdicts[j] === undefined) break;
+            if (verdicts[j]) {
+              firstOk = j;
+              break;
+            }
+          }
+          if (firstOk >= 0 && done >= Math.min(head.length, firstOk + 2)) finish();
+        },
+        () => {
+          verdicts[i] = true;
+          done++;
+          if (done >= head.length) finish();
+        },
+      );
+    });
+  });
+  // Fail-open: if every decided probe failed, keep the original
+  // order rather than returning nothing.
+  if (verdicts.every((v) => v === false)) return streams;
+  return [...head.filter((_, i) => verdicts[i] !== false), ...tail];
 }
 
 
@@ -379,18 +415,20 @@ async function fbValidateSubtitles(
       if (g) g.push(s);
       else groups.set(key, [s]);
     }
-    for (const group of groups.values()) {
-      const cleaned = await fbCleanSubList(
-        providerContext,
-        group[0].subtitles as TextTracks,
-        signal,
-        group[0].headers,
-      );
-      for (const s of group) {
-        if (cleaned.length) s.subtitles = cleaned;
-        else delete s.subtitles;
-      }
-    }
+    await Promise.all(
+      Array.from(groups.values()).map(async (group) => {
+        const cleaned = await fbCleanSubList(
+          providerContext,
+          group[0].subtitles as TextTracks,
+          signal,
+          group[0].headers,
+        );
+        for (const s of group) {
+          if (cleaned.length) s.subtitles = cleaned;
+          else delete s.subtitles;
+        }
+      }),
+    );
   } catch (e) {
     // fail-open: return streams untouched
   }

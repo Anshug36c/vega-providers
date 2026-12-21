@@ -164,7 +164,7 @@
   {
     "display_name": "Kaizoku",
     "value": "kaizoku",
-    "version": "1.1",
+    "version": "1.2",
     "icon": "https://cdn.jsdelivr.net/gh/Anshug36c/vega-providers@main/providers/kaizoku/icon.svg",
     "type": "global",
     "hasSettings": true,
