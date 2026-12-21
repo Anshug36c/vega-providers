@@ -177,10 +177,44 @@ async function fbFilterPlayable(
 ): Promise<Stream[]> {
   if (!streams.length) return streams;
   const probeCount = Math.min(streams.length, 6);
-  const verdicts = await Promise.all(
-    streams.slice(0, probeCount).map((s) => fbProbeOk(providerContext, s)),
-  );
-  return streams.filter((_, i) => i >= probeCount || verdicts[i]);
+  const verdicts: Array<boolean | undefined> = new Array(probeCount).fill(undefined);
+  let done = 0;
+  await new Promise<void>((resolve) => {
+    let finished = false;
+    const finish = () => {
+      if (!finished) {
+        finished = true;
+        resolve();
+      }
+    };
+    streams.slice(0, probeCount).forEach((s, i) => {
+      fbProbeOk(providerContext, s).then(
+        (ok) => {
+          verdicts[i] = ok;
+          done++;
+          if (done >= probeCount) return finish();
+          // Early exit: once the first surviving stream is verified
+          // and at least one further verdict is in, stop waiting on
+          // slow probes (undecided streams stay, unprobed).
+          let firstOk = -1;
+          for (let j = 0; j < probeCount; j++) {
+            if (verdicts[j] === undefined) break;
+            if (verdicts[j]) {
+              firstOk = j;
+              break;
+            }
+          }
+          if (firstOk >= 0 && done >= Math.min(probeCount, firstOk + 2)) finish();
+        },
+        () => {
+          verdicts[i] = true;
+          done++;
+          if (done >= probeCount) finish();
+        },
+      );
+    });
+  });
+  return streams.filter((_, i) => i >= probeCount || verdicts[i] !== false);
 }
 
 // ---------------------------------------------------------------------------
@@ -236,7 +270,7 @@ async function expandMaster(
     const res = await providerContext.axios.get(masterUrl, {
       headers: { ...headers, Accept: "application/vnd.apple.mpegurl,application/x-mpegURL,*/*" },
       signal,
-      timeout: 15000,
+      timeout: 8000,
       responseType: "text",
       validateStatus: () => true,
       maxRedirects: 5,
