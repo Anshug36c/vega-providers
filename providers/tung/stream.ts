@@ -330,7 +330,7 @@ async function tgApiGetJson(
       const res = await providerContext.axios.get(url, {
         headers: passHeaders(providerContext, cookie),
         signal,
-        timeout: 15000,
+        timeout: 12000,
         responseType: "text",
         validateStatus: () => true,
       });
@@ -367,7 +367,7 @@ async function tgApiPostJson(
           "Content-Type": "application/json",
         },
         signal,
-        timeout: 20000,
+        timeout: 12000,
         responseType: "text",
         validateStatus: () => true,
       });
@@ -429,8 +429,17 @@ async function resolveTungPrimary(
     .slice(0, 5);
   if (!ranked.length) return [];
 
+  // Title detail (IMDb id for the subtitle catalog) is independent of
+  // the play race — start it now, await it after.
+  const detailPromise =
+    withSubtitles !== false
+      ? fetchTitle(providerContext, kind as "movie" | "tv", id, signal).catch(() => null)
+      : Promise.resolve(null);
+
   // Soft deadline: /play races can hang to the full axios timeout
-  // (torrent warmup); proceed with whatever answered within 20s.
+  // (torrent warmup); proceed with whatever answered within 12s.
+  // Healthy plays answer in ~2-7s; a cut race is retried once by
+  // getStream, by when the warmup has usually completed.
   const settled: Array<PromiseFulfilledResult<any> | PromiseRejectedResult | undefined> =
     ranked.map(() => undefined);
   const tracked = ranked.map((it: any, i: number) =>
@@ -452,7 +461,7 @@ async function resolveTungPrimary(
         settled[i] = { status: "rejected", reason };
       }),
   );
-  await Promise.race([Promise.all(tracked), new Promise((r) => setTimeout(r, 20000))]);
+  await Promise.race([Promise.all(tracked), new Promise((r) => setTimeout(r, 12000))]);
 
   const headers: Record<string, string> = { "User-Agent": FB_NF_UA };
   const streams: Stream[] = [];
@@ -554,7 +563,7 @@ async function resolveTungPrimary(
   // merged in when the caller wants subtitles. Best-effort only.
   if (withSubtitles !== false) {
     try {
-      const detail = await fetchTitle(providerContext, kind as "movie" | "tv", id, signal);
+      const detail = await detailPromise;
       const imdb = String(detail?.imdb_id || detail?.imdbId || "");
       if (imdb && firstFile) {
         const sp: Array<[string, string]> = [
