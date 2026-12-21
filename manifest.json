@@ -155,7 +155,7 @@
   {
     "display_name": "Mapple",
     "value": "mapple",
-    "version": "1.1",
+    "version": "1.2",
     "icon": "https://cdn.jsdelivr.net/gh/Anshug36c/vega-providers@main/providers/mapple/icon.svg",
     "type": "global",
     "hasSettings": true,
